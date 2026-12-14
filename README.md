@@ -287,6 +287,22 @@ claude-deepseek      # конкретный профиль
 * [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — типовые ошибки и что делать
 * [docs/PTT-ARCHITECTURE.md](docs/PTT-ARCHITECTURE.md) — план push-to-talk поверх Win+H (v2)
 
+## Что в репозитории
+
+Пользователю ничего из этого трогать не нужно — достаточно команды из раздела
+«Запуск». Файлы нужны тем, кто хочет доработать установщик.
+
+| Файл | Зачем |
+|---|---|
+| `install.ps1` | сам установщик: ставит Claude Code, настраивает провайдера, создаёт конфиг и команду запуска |
+| `install.cmd` | обёртка для запуска из `cmd` |
+| `templates/settings.template.json` | шаблон конфига, который создаётся в `~/.claude/` (секретов нет) |
+| `templates/cc.env.example` | пример формата файла с API-ключом |
+| `tests/Test-Install.ps1` | 83 автопроверки без внешних зависимостей — запускаются в CI и локально |
+| `docs/` | подробности: ключи конфига, совместимость провайдеров, решение проблем, план push-to-talk |
+| `.github/workflows/validate.yml` | CI: парсинг, проверка кодировки, тесты, PSScriptAnalyzer, прогон в песочнице |
+| `.editorconfig`, `.gitignore` | служебное |
+
 ## Лицензия
 
 MIT
