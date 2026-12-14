@@ -72,6 +72,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $script:ClaudeDir  = Join-Path $env:USERPROFILE '.claude'
 $script:ClaudeBin  = Join-Path $env:USERPROFILE '.local\bin'
 $script:InstallUri = 'https://claude.ai/install.ps1'
+$script:BootstrapUri = 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1'
 
 $script:ProviderCatalog = @(
     [pscustomobject]@{
@@ -463,44 +464,104 @@ function Ensure-BinOnPath {
 # ---------------------------------------------------------------------------
 
 function Get-ClaudeCommand {
+    <# Ищет CLI: сначала в PATH, потом в известных местах установки. #>
     $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
 
-    $local = Join-Path $script:ClaudeBin 'claude.exe'
-    if (Test-Path -LiteralPath $local) { return $local }
+    $candidates = @(
+        (Join-Path $script:ClaudeBin 'claude.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\claude.exe'),
+        (Join-Path $env:ProgramFiles 'ClaudeCode\claude.exe')
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+    }
+
+    $wingetRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (Test-Path -LiteralPath $wingetRoot) {
+        $hit = Get-ChildItem -LiteralPath $wingetRoot -Recurse -Depth 3 -Filter 'claude.exe' -ErrorAction SilentlyContinue |
+               Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
     return $null
 }
 
-function Install-ClaudeCode {
-    <# Ставит Claude Code нативным установщиком; при неудаче пробует winget. #>
-    Write-Step 'Устанавливаю Claude Code…'
+function Test-IsPowerShellScript {
+    <# Проверяет, что скачанное — именно PowerShell, а не HTML-страница.
+       Без этой проверки установщик однажды выполнил HTML как код. #>
+    param([string]$Content)
 
-    $installer = $null
-    try {
-        $installer = (Invoke-WebRequest -Uri $script:InstallUri -UseBasicParsing -TimeoutSec 60).Content
-    } catch {
-        Write-Warn "Не удалось скачать установщик: $($_.Exception.Message)"
+    if ([string]::IsNullOrWhiteSpace($Content)) { return $false }
+
+    $head = $Content.Substring(0, [Math]::Min(500, $Content.Length))
+    if ($head -match '^\s*<(?:!doctype|html|\?xml)') { return $false }
+    if ($Content -match '(?i)<html[\s>]') { return $false }
+    if ($Content -match '(?m)^\s*param\s*\(') { return $true }
+    if ($Content -match '(?m)^\s*(function\s|Set-StrictMode|Invoke-WebRequest|Write-Host)') { return $true }
+    return $false
+}
+
+function Refresh-Path {
+    <# Пересобирает PATH процесса из реестра — чтобы найти только что
+       установленное, чего в текущей сессии ещё нет. #>
+    $parts = New-Object System.Collections.Generic.List[string]
+
+    foreach ($scope in 'Machine', 'User') {
+        $raw = [Environment]::GetEnvironmentVariable('Path', $scope)
+        if (-not $raw) { continue }
+        foreach ($p in ($raw -split ';')) {
+            if ($p -and -not ($parts | Where-Object { $_.TrimEnd('\') -ieq $p.TrimEnd('\') })) { $parts.Add($p) }
+        }
+    }
+    foreach ($p in ($env:Path -split ';')) {
+        if ($p -and -not ($parts | Where-Object { $_.TrimEnd('\') -ieq $p.TrimEnd('\') })) { $parts.Add($p) }
     }
 
-    if ($installer) {
+    $env:Path = ($parts -join ';')
+}
+
+function Install-ClaudeCode {
+    <# Ставит Claude Code нативным установщиком; при неудаче — через winget. #>
+    Write-Step 'Устанавливаю Claude Code…'
+
+    # 1. Нативный установщик. Адреса пробуем по очереди и выполняем только то,
+    #    что действительно похоже на PowerShell-скрипт.
+    foreach ($uri in @($script:InstallUri, $script:BootstrapUri)) {
+        $content = $null
         try {
-            & ([scriptblock]::Create($installer))
+            $content = (Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 60).Content
+        } catch {
+            Write-Warn "Не удалось получить $uri : $($_.Exception.Message)"
+            continue
+        }
+
+        if (-not (Test-IsPowerShellScript -Content $content)) {
+            Write-Warn "По адресу $uri отдалось не приложение PowerShell (похоже на HTML) — не выполняю."
+            continue
+        }
+
+        try {
+            & ([scriptblock]::Create($content))
+            break
         } catch {
             Write-Warn "Нативный установщик завершился с ошибкой: $($_.Exception.Message)"
         }
     }
 
+    Refresh-Path
     Ensure-BinOnPath
 
+    # 2. winget — запасной путь. Вывод не прячем: по нему видно, что именно сломалось.
     if (-not (Get-ClaudeCommand)) {
         $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
         if ($winget) {
             Write-Step 'Пробую winget…'
-            try {
-                & $winget.Source install --id Anthropic.ClaudeCode --exact --accept-package-agreements --accept-source-agreements | Out-Null
-            } catch {
-                Write-Warn "winget не справился: $($_.Exception.Message)"
+            $wgOut = & $winget.Source install --id Anthropic.ClaudeCode --exact --accept-package-agreements --accept-source-agreements 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warn 'winget не справился:'
+                ($wgOut | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
             }
+            Refresh-Path
             Ensure-BinOnPath
         }
     }
@@ -509,7 +570,7 @@ function Install-ClaudeCode {
     if (-not $path) {
         Write-Fail 'Не удалось установить Claude Code.'
         Write-Note 'Установите вручную: winget install Anthropic.ClaudeCode'
-        Write-Note 'или посмотрите https://claude.ai/install'
+        Write-Note "или выполните: & ([scriptblock]::Create((irm $($script:BootstrapUri))))"
         return $false
     }
 

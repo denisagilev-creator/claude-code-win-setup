@@ -280,6 +280,25 @@ $realProfileHashAfter = if (Test-Path -LiteralPath $realProfile) {
 Assert-Equal $realProfileHashBefore $realProfileHashAfter 'настоящий профиль PowerShell не тронут'
 
 # ---------------------------------------------------------------------------
+Write-Host 'Проверка скачанного установщика' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+# На живой машине установщик однажды получил HTML-страницу вместо скрипта
+# и выполнил её как PowerShell. Проверка обязана отвергать такой ответ.
+
+Assert-True (Test-IsPowerShellScript -Content "param([string]`$Target = 'latest')") `
+    'настоящий скрипт с блоком param распознаётся'
+Assert-True (Test-IsPowerShellScript -Content "Set-StrictMode -Version Latest`nWrite-Host 'hi'") `
+    'скрипт без param, но с командлеттами, распознаётся'
+Assert-True (-not (Test-IsPowerShellScript -Content '<!DOCTYPE html><html lang="ru"><head><script type="application/ld+json">{"@context":"https://schema.org"}</script></head><body>hi</body></html>')) `
+    'HTML-страница не принимается за скрипт'
+Assert-True (-not (Test-IsPowerShellScript -Content '<html><body>Not Found</body></html>')) `
+    'HTML-заглушка не принимается за скрипт'
+Assert-True (-not (Test-IsPowerShellScript -Content '')) 'пустой ответ отвергается'
+Assert-True (-not (Test-IsPowerShellScript -Content 'Not Found')) 'текстовая заглушка отвергается'
+Assert-True (-not (Test-IsPowerShellScript -Content 'null')) 'ответ null отвергается'
+
+# ---------------------------------------------------------------------------
 Write-Host 'Документация' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 
