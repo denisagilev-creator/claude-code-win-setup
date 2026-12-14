@@ -215,6 +215,20 @@ Assert-Equal 0 $probe.Status 'недоступный endpoint даёт Status 0,
 Write-Host 'Внутренние параметры' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 
+Assert-Equal 4 $script:Presets.Count 'задано 4 пресета'
+
+foreach ($name in 'deepseek', 'openrouter', 'routerai') {
+    $p = $script:Presets[$name]
+    Assert-True ($p.Provider -and $p.Model) "пресет $name задаёт провайдера и модель"
+
+    $matches = @($script:ProviderCatalog | Where-Object { $_.Name -eq $p.Provider })
+    Assert-Equal 1 $matches.Count "пресет $name ссылается на существующего провайдера каталога"
+}
+
+Assert-Equal 'https://routerai.com/api' $script:Presets['routerai'].BaseUrl 'пресет routerai задаёт свой base URL'
+Assert-True ($script:Presets['deepseek'].BaseUrl -eq '') 'пресет deepseek берёт base URL из каталога'
+Assert-True ($script:Presets['custom'].Model -eq '') 'пресет custom оставляет модель на выбор пользователя'
+
 Assert-True ([bool](Get-Command Invoke-Setup -ErrorAction SilentlyContinue)) 'основной сценарий оформлен как функция Invoke-Setup'
 Assert-True ([bool](Get-Command Test-ProviderKey -ErrorAction SilentlyContinue)) 'есть проверка ключа реальным запросом'
 Assert-True ([bool](Get-Command Test-AnthropicEndpoint -ErrorAction SilentlyContinue)) 'есть проверка endpoint-а'

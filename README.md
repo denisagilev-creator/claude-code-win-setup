@@ -75,6 +75,25 @@ DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совмес
 
 ---
 
+## Одна команда
+
+Если провайдер и модель известны заранее, спросится **только ключ**:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1))) -Preset deepseek
+```
+
+Пресеты: `deepseek` · `openrouter` · `routerai` · `custom`.
+Модель и лимит контекста — как в пресете (`deepseek-flash`, 450000 токенов).
+
+Если нужен выбор — короче, но с четырьмя вопросами:
+
+```powershell
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+```
+
+---
+
 ## Что нужно
 
 * Windows 10 (1809+) или Windows 11
@@ -126,6 +145,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 `
 | Флаг | Что делает |
 |---|---|
 | `-Provider` | `DeepSeek` \| `OpenRouter` \| `RouterAI` \| `Custom` |
+| `-Preset` | `deepseek` \| `openrouter` \| `routerai` \| `custom` — готовая связка провайдер + модель, вопрос остаётся только про ключ |
+| `-AskKeyOnly` | спросить только ключ, остальное взять из параметров |
 | `-Model` | id модели; если задан, каталог моделей не показывается |
 | `-ApiKey` | ключ; в интерактиве вводится с маской |
 | `-BaseUrl` | адрес endpoint-а (для `Custom` и `RouterAI`) |

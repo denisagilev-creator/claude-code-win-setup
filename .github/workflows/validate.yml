@@ -107,4 +107,31 @@ jobs:
               exit 1
           }
 
-          Write-Host 'Песочница: OK'
+          Write-Host 'Песочница (явные параметры): OK'
+
+          # Тот же сценарий через пресет: провайдер и модель подставляются сами.
+          $tmp2 = Join-Path $env:TEMP ('cc-sandbox-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory -Path $tmp2 | Out-Null
+          $env:USERPROFILE = $tmp2
+          $env:HOME = $tmp2
+
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+              -File ./install.ps1 -Preset deepseek `
+              -ApiKey 'СИНТЕТИЧЕСКИЙ_ПЛЕЙСХОЛДЕР_НЕ_ЖИВОЙ_КЛЮЧ' -NonInteractive -NoSmokeTest -SkipClaudeInstall
+
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host '::error::Пресет deepseek отработал с ненулевым кодом'
+              exit 1
+          }
+
+          $presetSettings = Get-Content "$tmp2\.claude\settings.deepseek.json" -Raw | ConvertFrom-Json
+          if ($presetSettings.env.ANTHROPIC_MODEL -ne 'deepseek-flash[1m]') {
+              Write-Host "::error::Пресет подставил не ту модель: $($presetSettings.env.ANTHROPIC_MODEL)"
+              exit 1
+          }
+          if ($presetSettings.env.ANTHROPIC_BASE_URL -ne 'https://api.deepseek.com/anthropic') {
+              Write-Host '::error::Пресет подставил неверный base URL'
+              exit 1
+          }
+
+          Write-Host 'Песочница (пресет): OK'

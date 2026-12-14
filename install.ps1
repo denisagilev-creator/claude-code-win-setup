@@ -53,6 +53,9 @@ param(
     [Nullable[bool]]$Use1MContext = $null,
 
     [switch]$NonInteractive,
+    [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
+    [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
+    [string]$Preset,           # готовая связка провайдер + модель
     [switch]$SkipClaudeInstall,
     [switch]$NoSmokeTest,
     [switch]$SkipMain          # внутренний: только загрузить функции (для тестов)
@@ -116,6 +119,14 @@ $script:ProviderCatalog = @(
         AskBaseUrl   = $true
     }
 )
+
+# Готовые связки «провайдер + модель» для параметра -Preset.
+$script:Presets = @{
+    'deepseek'   = @{ Provider = 'DeepSeek';   Model = 'deepseek-flash';                BaseUrl = '' }
+    'openrouter' = @{ Provider = 'OpenRouter'; Model = 'deepseek/deepseek-v4.1-flash';   BaseUrl = '' }
+    'routerai'   = @{ Provider = 'RouterAI';   Model = 'deepseek/deepseek-v4.1-flash';   BaseUrl = 'https://routerai.com/api' }
+    'custom'     = @{ Provider = 'Custom';     Model = '';                                BaseUrl = '' }
+}
 
 # Признаки ключей по префиксу — чтобы предупредить о несовпадении ключа и endpoint-а.
 $script:KeySignatures = @(
@@ -687,6 +698,7 @@ function Select-BaseUrl {
 
     if ($BaseUrl) { return $BaseUrl.Trim().TrimEnd('/') }
     if (-not $Catalog.AskBaseUrl) { return $Catalog.BaseUrl }
+    if ($AskKeyOnly) { throw "Для провайдера $($Catalog.Name) нужно указать -BaseUrl." }
     if ($NonInteractive) { throw 'Не указан -BaseUrl (нужно для -NonInteractive).' }
 
     Write-Host ''
@@ -774,6 +786,9 @@ function Select-Use1M {
     )
 
     if ($null -ne $Use1MContext) { return [bool]$Use1MContext }
+
+    # В режиме «только ключ» ничего не спрашиваем: берём дефолт пресета.
+    if ($AskKeyOnly) { return [bool]$Catalog.Default1M }
 
     if ($null -ne $KnownContext -and $KnownContext -gt 0) {
         $use = ($KnownContext -ge 1000000)
@@ -1000,6 +1015,27 @@ function Invoke-Setup {
     if ($PSVersionTable.PSVersion -lt [version]'5.1') {
         throw 'Нужен Windows PowerShell 5.1 или новее.'
     }
+    # Явные противоречия в флагах — проверяем до применения пресета.
+    if ($NonInteractive -and $AskKeyOnly) {
+        throw 'Флаги -NonInteractive и -AskKeyOnly несовместимы: первый вообще без вопросов, второй — только про ключ.'
+    }
+
+    # Пресет: провайдер, модель и адрес уже известны — остаётся спросить ключ.
+    if ($Preset) {
+        $preset = $script:Presets[$Preset]
+        if (-not $Provider) { $script:Provider = $preset.Provider }
+        if (-not $Model -and $preset.Model) { $script:Model = $preset.Model }
+        if (-not $BaseUrl -and $preset.BaseUrl) { $script:BaseUrl = $preset.BaseUrl }
+        if ($preset.Model -and -not $AskKeyOnly) { $script:AskKeyOnly = $true }
+        Write-Note "Пресет: $($preset.Provider), модель $($preset.Model)"
+    }
+
+    if ($AskKeyOnly -and -not $Provider) {
+        throw 'В режиме -AskKeyOnly нужно указать -Provider.'
+    }
+    if ($AskKeyOnly -and -not $Model) {
+        throw 'В режиме -AskKeyOnly нужно указать -Model.'
+    }
     if (-not (Test-Path -LiteralPath $script:ClaudeDir)) {
         New-Item -ItemType Directory -Path $script:ClaudeDir -Force | Out-Null
     }
@@ -1145,7 +1181,10 @@ if (-not $SkipMain) {
         Write-Note 'Типовые ошибки — docs/TROUBLESHOOTING.md в репозитории.'
     }
 
-    # exit внутри `irm | ie` закрыл бы пользователю окно PowerShell.
-    # Поэтому завершаем процесс только когда скрипт запущен из файла.
-    if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) { exit $exitCode }
+    # exit внутри `irm | ie` закрыл бы пользователю окно PowerShell, а при
+    # подключении через точку — родительскому скрипту. Завершаем процесс
+    # только когда скрипт запущен как самостоятельный файл.
+    if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and $MyInvocation.InvocationName -ne '.') {
+        exit $exitCode
+    }
 }
