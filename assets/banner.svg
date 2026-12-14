@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Установщик Claude Code для Windows">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3fb950"/>
+      <stop offset="100%" stop-color="#58a6ff"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="300" fill="url(#bg)"/>
+
+  <rect x="0" y="0" width="1200" height="4" fill="url(#accent)"/>
+
+  <text x="64" y="96" font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="700" fill="#e6edf3">
+    Claude Code для Windows
+  </text>
+
+  <text x="64" y="140" font-family="Segoe UI, Arial, sans-serif" font-size="21" fill="#8b949e">
+    Свой API-ключ. DeepSeek, OpenRouter, RouterAI — одной командой.
+  </text>
+
+  <text x="64" y="176" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#6e7681">
+    Без Docker. Без LiteLLM. Без локальных моделей. Node.js не нужен.
+  </text>
+
+  <g>
+    <rect x="64" y="206" width="470" height="52" rx="8" fill="#0d1117" stroke="#30363d"/>
+    <text x="84" y="239" font-family="Consolas, Cascadia Mono, monospace" font-size="16" fill="#e6edf3">powershell -ExecutionPolicy Bypass -File install.ps1</text>
+    <rect x="470" y="206" width="0" height="0"/>
+    <rect x="474" y="226" width="10" height="16" fill="#3fb950"/>
+  </g>
+
+  <g>
+    <rect x="640" y="52" width="500" height="196" rx="10" fill="#010409" stroke="#30363d"/>
+    <rect x="640" y="52" width="500" height="30" rx="10" fill="#161b22"/>
+    <rect x="640" y="72" width="500" height="10" fill="#161b22"/>
+    <circle cx="662" cy="67" r="5" fill="#ff5f56"/>
+    <circle cx="682" cy="67" r="5" fill="#ffbd2e"/>
+    <circle cx="702" cy="67" r="5" fill="#27c93f"/>
+    <text x="726" y="72" font-family="Consolas, monospace" font-size="13" fill="#8b949e">PowerShell</text>
+
+    <text x="664" y="108" font-family="Consolas, monospace" font-size="14" fill="#7ee787">PS C:\Users\you&gt;</text>
+    <text x="790" y="108" font-family="Consolas, monospace" font-size="14" fill="#e6edf3">irm https://claude.ai/install.ps1 | ie</text>
+
+    <text x="664" y="134" font-family="Consolas, monospace" font-size="14" fill="#7ee787">PS C:\Users\you&gt;</text>
+    <text x="790" y="134" font-family="Consolas, monospace" font-size="14" fill="#e6edf3">claude-ai</text>
+
+    <text x="664" y="166" font-family="Consolas, monospace" font-size="14" fill="#3fb950">✓ Провайдер: DeepSeek</text>
+    <text x="664" y="188" font-family="Consolas, monospace" font-size="14" fill="#3fb950">✓ Создан файл настроек</text>
+    <text x="664" y="210" font-family="Consolas, monospace" font-size="14" fill="#3fb950">✓ Ключ принят провайдером</text>
+    <text x="664" y="232" font-family="Consolas, monospace" font-size="14" fill="#58a6ff">→ готов к работе</text>
+  </g>
+</svg>

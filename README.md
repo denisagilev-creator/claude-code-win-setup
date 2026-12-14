@@ -1,318 +1,168 @@
-# Установщик Claude Code для Windows
+<div align="center">
+  <img src="assets/banner.svg" alt="Claude Code for Windows — installer with your own API key" width="900">
+</div>
 
-Быстрая установка [Claude Code](https://claude.ai/code) на Windows с **твоим** API-ключом:
-DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совместимый endpoint.
+<div align="center">
 
-Установщик **не поднимает ничего локального**: ни LiteLLM, ни Docker, ни локальный Whisper,
-ни прокси. Только сам Claude Code, один файл настроек и одна команда запуска.
+**English** · <a href="README.ru.md">Русский</a>
 
-## Запуск
+</div>
 
-Вставь в PowerShell и нажми Enter. Две строки — загрузка и запуск:
+# Claude Code for Windows
+
+Install [Claude Code](https://claude.ai/code) on Windows with **your own API key** —
+DeepSeek, OpenRouter, RouterAI, or any Anthropic-compatible endpoint you control.
+
+No Docker. No LiteLLM. No local models. **Node.js is not required.**
+
+[![CI](https://github.com/denisagilev-creator/claude-code-win-setup/actions/workflows/validate.yml/badge.svg)](https://github.com/denisagilev-creator/claude-code-win-setup/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3fb950.svg)](LICENSE)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4.svg)](https://learn.microsoft.com/en-us/windows/)
+[![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B%20%7C%207%2B-539fe5.svg)](https://learn.microsoft.com/en-us/powershell/)
+
+---
+
+## Quick start
+
+Open **PowerShell**, paste these two lines, press Enter:
 
 ```powershell
 curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 ```
 
-Установщик спросит провайдера, модель и API-ключ — и всё. Node.js, Python и Docker
-не нужны. Подробности, другие варианты и все флаги — ниже.
+Then:
 
-<details>
-<summary><b>Одна строка</b> — если провайдер и модель известны заранее (спросится только ключ)</summary>
+1. **Answer four questions** — provider, model, context window, API key.
+   The key is typed hidden, so nothing shows on screen while you paste it.
+   *The installer's prompts and messages are in Russian.*
+2. **Open a new PowerShell window** (or run `. $PROFILE`).
+3. **Run `claude-ai`.**
+
+<img src="assets/terminal.svg" alt="Terminal transcript of the installation" width="900">
+
+The installer checks the endpoint, pulls the provider's model catalogue, matches the
+key against the provider, and confirms the key with one real request before it says
+"done".
+
+---
+
+## What you get
+
+| | |
+|---|---|
+| `claude-ai` | launches Claude Code with your profile; `claude-deepseek` etc. for a specific one |
+| `~/.claude/settings.deepseek.json` | your config — **your existing `settings.json` is never touched** |
+| `~/.claude/cc-deepseek.env` | your API key, in a separate file with permissions restricted to you |
+| `450,000` tokens | context window before auto-compaction (adjustable) |
+
+Nothing is sent anywhere except to the provider you chose. The key never lands in
+the config file, so the config is safe to share or commit.
+
+---
+
+## Providers
+
+| # | Provider | Base URL | Command | Notes |
+|---|---|---|---|---|
+| 1 | DeepSeek | `https://api.deepseek.com/anthropic` | `claude-deepseek` | direct, cheap |
+| 2 | OpenRouter | `https://openrouter.ai/api` | `claude-openrouter` | one key, many models |
+| 3 | RouterAI | `https://routerai.com/api` | `claude-routerai` | **pays in rubles** |
+| 4 | Custom | you choose | `claude-custom` | any Anthropic-compatible endpoint |
+
+Your endpoint must speak the **Anthropic Messages API** — `POST {base}/v1/messages`.
+OpenAI-style `/v1/chat/completions` will not work; the installer warns you upfront
+if the address does not answer like an Anthropic API.
+
+---
+
+## Requirements
+
+* Windows 10 (1809+) or Windows 11
+* Windows PowerShell 5.1+ (included with Windows) or PowerShell 7+
+* An API key for the provider you pick
+
+---
+
+## Prefer to choose everything yourself?
+
+One line, then answer four questions:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+```
+
+Or pin a provider and model, and get asked for the key only:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1))) -Preset deepseek
 ```
 
-Пресеты: `deepseek` · `openrouter` · `routerai` · `custom`.
-Модель и лимит контекста — как в пресете (`deepseek-flash`, 450000 токенов).
-
-Почему не `irm ... | Invoke-Expression`: команда выполняет текст как список
-команд, и скрипт с блоком `param()` в этом виде не парсится («Непредвиденный
-атрибут "CmdletBinding"»). `& ([scriptblock]::Create(...))` создаёт полноценный
-блок, где параметры работают, и заодно не зависит от наличия алиаса `ie`.
-
-</details>
-
-## Как это выглядит
-
-<details>
-<summary>Полный транскрипт установки</summary>
-
-```text
-
-```text
-  Установщик Claude Code для Windows
-  ────────────────────────────────────
-✓ Claude Code уже установлен: 2.1.346 (Claude Code)
-
-  Провайдер API:
-   1) DeepSeek напрямую   https://api.deepseek.com/anthropic
-   2) OpenRouter          https://openrouter.ai/api
-   3) RouterAI            https://routerai.com/api   (оплата в рублях)
-   4) Свой Base URL       Anthropic-совместимый endpoint
-
-  Для официального Anthropic выбери 4 и укажи base URL https://api.anthropic.com
-  Выбери провайдера (1-4): 1
-✓ Провайдер: DeepSeek
-
-▸ Проверяю адрес endpoint-а…
-✓ Endpoint отвечает как Anthropic API (HTTP 401)
-
-  Модель по умолчанию: deepseek-flash
-  Известные варианты: deepseek-flash, deepseek-v4-pro
-  Список моделей: https://api-docs.deepseek.com/
-  Модель (Enter — по умолчанию): deepseek-flash
-
-  Суффикс [1m] включает контекстное окно 1M токенов.
-  Нужен, если это поддерживают модель и endpoint; при лимите 450000 — запас прочности.
-  Дефолт для этого провайдера: Y
-  Использовать [1m]? (Y/n): y
-
-  Ключ: https://platform.deepseek.com/api_keys
-  API-ключ (ввод скрыт): ********************************
-
-✓ Создан файл настроек: C:\Users\alex\.claude\settings.deepseek.json
-✓ Создан файл ключа: C:\Users\alex\.claude\cc-deepseek.env
-▸ Проверяю ключ запросом к провайдеру…
-✓ Ключ принят провайдером (ok)
-
-  ┌──────────────────────────────────────────────────────────────┐
-  │  Готово                                                    │
-  └──────────────────────────────────────────────────────────────┘
-
-  Провайдер : DeepSeek
-  Модель    : deepseek-flash[1m]
-  Base URL  : https://api.deepseek.com/anthropic
-  Контекст  : 450000 токенов
-  Конфиг    : C:\Users\alex\.claude\settings.deepseek.json
-  Ключ      : C:\Users\alex\.claude\cc-deepseek.env
-  Проверка  : ключ принят провайдером
-
-  Запуск:
-    claude-ai              # последний установленный профиль
-    claude-deepseek        # конкретный профиль
-
-  ✓ Команда добавлена в профили: текущая оболочка, PowerShell 7
-  Перезапусти окно PowerShell (или выполни . $PROFILE), чтобы команда появилась.
-
-  ⚠ Ключ хранится в отдельном файле открытым текстом — не коммить его и не пересылай.
-
-  🎤 Голосовой ввод: нажми Win + H в любом поле ввода.
-  Это встроенная диктовка Windows — устанавливать ничего не нужно.
-```
-
-</details>
-
-Четыре вопроса: провайдер, модель, контекстное окно, ключ. Остальное установщик
-решает сам — проверяет адрес, подтягивает каталог моделей, сверяет вид ключа
-и подтверждает его запросом к провайдеру.
+Presets: `deepseek` · `openrouter` · `routerai` · `custom`.
 
 ---
 
-## Что нужно
+## Changing the key, model or context window
 
-* Windows 10 (1809+) или Windows 11
-* Windows PowerShell 5.1+ (входит в состав Windows) или PowerShell 7+
-* Интернет
-* API-ключ выбранного провайдера
-
-Node.js, Python, Docker и прочее **не требуются** — Claude Code ставится нативным
-установщиком, это один бинарник.
-
----
-
-## Установка
-
-Команда из раздела «Запуск» — основная. Ниже варианты и подробности.
-
-### Из файла в текущей папке
-
-```powershell
-curl.exe -L -o install.ps1 https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
-
-`-ExecutionPolicy Bypass` действует только на этот один запуск и ничего в системе
-не меняет. Все варианты прописывают команду во **все** установленные PowerShell (5.1 и 7).
-
-### Через cmd
-
-```cmd
-install.cmd
-```
-
-### Неинтерактивно (CI)
-
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1 `
-    -Provider DeepSeek -Model deepseek-flash -ApiKey $env:DEEPSEEK_KEY -NonInteractive
-```
-
-### Флаги
-
-| Флаг | Что делает |
+| What | Where |
 |---|---|
-| `-Provider` | `DeepSeek` \| `OpenRouter` \| `RouterAI` \| `Custom` |
-| `-Preset` | `deepseek` \| `openrouter` \| `routerai` \| `custom` — готовая связка провайдер + модель, вопрос остаётся только про ключ |
-| `-AskKeyOnly` | спросить только ключ, остальное взять из параметров |
-| `-Model` | id модели; если задан, каталог моделей не показывается |
-| `-ApiKey` | ключ; в интерактиве вводится с маской |
-| `-BaseUrl` | адрес endpoint-а (для `Custom` и `RouterAI`) |
-| `-AuthStyle` | `bearer` (по умолчанию) или `x-api-key` |
-| `-ContextWindow` | лимит автокомпакта, по умолчанию `450000` |
-| `-Use1MContext` | `$true`/`$false` — принудительно включить или выключить суффикс `[1m]` |
-| `-NonInteractive` | без вопросов: всё берётся из параметров |
-| `-NoSmokeTest` | не делать проверочный запрос к провайдеру (экономит один запрос) |
-| `-SkipClaudeInstall` | не ставить Claude Code (уже установлен) |
+| API key | `~/.claude/cc-<provider>.env` |
+| Model, base URL, context window | `~/.claude/settings.<provider>.json` |
+
+Edit them by hand, or run the installer again — it updates the files and the commands
+and keeps backups of the previous versions.
 
 ---
 
-## Что спрашивает установщик
+## If something goes wrong
 
-1. **Провайдера**
-
-   | # | Провайдер | Base URL | Команда запуска |
-   |---|---|---|---|
-   | 1 | DeepSeek напрямую | `https://api.deepseek.com/anthropic` | `claude-deepseek` |
-   | 2 | OpenRouter | `https://openrouter.ai/api` | `claude-openrouter` |
-   | 3 | RouterAI (оплата в рублях) | `https://routerai.com/api` | `claude-routerai` |
-   | 4 | Свой Base URL | спрашивается | `claude-custom` |
-
-   Для официального Anthropic выбери 4 и укажи `https://api.anthropic.com`.
-
-2. **Модель** — с дефолтом под провайдера (`deepseek-flash` для DeepSeek,
-   `deepseek/deepseek-v4.1-flash` для OpenRouter и RouterAI), дальше можно ввести любую.
-
-3. **API-ключ** — вводится без отображения.
-
-Плюс необязательные вопросы: суффикс `[1m]` (обычно решается автоматически, см. ниже).
-
-### Что установщик проверяет сам — без вопросов
-
-* **Адрес endpoint-а.** Отправляет тестовый запрос на `{base}/v1/messages` без ключа.
-  Если в ответе 401/403/400 — путь верный. Если 404 — адрес указывает не туда,
-  и установщик об этом скажет, пока ты ещё не вставил ключ.
-* **Каталог моделей.** Если у провайдера есть `/v1/models` (OpenRouter, RouterAI),
-  показывается живой список с размером контекста вместо ссылки на сайт.
-* **Контекстное окно.** По каталогу моделей известно реальное окно модели:
-  если она ≥ 1M — суффикс `[1m]` включается сам; если окно меньше лимита
-  автокомпакта — выводится предупреждение.
-* **Вид ключа.** По префиксу (`sk-or-`, `sk-ant-`, `sk-cp-`, 32 hex) определяется
-  провайдер: если ключ от DeepSeek, а адрес от OpenRouter — предупреждение сразу.
-* **Ключ.** После создания файлов делается один короткий запрос к провайдеру.
-  Если ключ отклонён (401) — установщик предложит ввести его заново, не заставляя
-  перезапускать всё с нуля.
-
----
-
-## Что получается
-
-```
-%USERPROFILE%\.claude\settings.<провайдер>.json   ← конфиг, без секретов
-%USERPROFILE%\.claude\cc-<провайдер>.env          ← ключ, доступ закрыт
-```
-
-В профиле PowerShell появляются команды:
-
-```powershell
-claude-ai            # последний установленный профиль
-claude-deepseek      # конкретный профиль
-```
-
-Основной `~/.claude/settings.json` **не трогается** — установщик создаёт отдельный
-файл и подключает его флагом `--settings`.
-
-После установки перезапусти окно PowerShell (или выполни `. $PROFILE`), чтобы
-команды появились.
-
----
-
-## Сменить ключ, модель или лимит контекста
-
-| Что | Где |
+| Symptom | What it means |
 |---|---|
-| Ключ | `~/.claude/cc-<провайдер>.env` |
-| Модель, base URL, лимит контекста | `~/.claude/settings.<провайдер>.json` |
+| `claude-ai` not found | the profile was not re-read — run `. $PROFILE` or open a new window |
+| `401` | the key was rejected, or it belongs to a different provider than the one selected |
+| `404` during the endpoint check | wrong base URL — for OpenRouter it is `https://openrouter.ai/api`, **without** a trailing `/v1` |
+| `Could not confirm the key automatically` | not necessarily a bad key — the request may not have reached the provider |
+| "Unexpected attribute CmdletBinding" | the script was piped into `Invoke-Expression`; use the `scriptblock` form or run it from a file |
 
-Правь руками — или снова запусти `install.ps1`: файлы и команды обновятся,
-прежние версии останутся в бэкапах `*.bak-<дата>`.
-
-Подробно про каждый ключ — [docs/SETTINGS.md](docs/SETTINGS.md).
-
----
-
-## 🎤 Голосовой ввод
-
-**Win + H** в любом поле ввода — встроенная диктовка Windows. Ничего ставить не нужно.
-
-Для русского языка нужен установленный языковой пакет распознавания речи:
-*Параметры → Время и язык → Язык и регион → Голоса → Русский (Россия) → Загрузить*.
-
-План «зажал клавишу — говоришь» поверх Win+H, без локального Whisper, — в
-[docs/PTT-ARCHITECTURE.md](docs/PTT-ARCHITECTURE.md).
+Full troubleshooting guide: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) *(Russian)*
 
 ---
 
-## Безопасность
+## Uninstall
 
-* Ключ лежит **в отдельном файле** `cc-<провайдер>.env`, а не в конфиге:
-  конфиг можно свободно показывать и коммитить.
-* Доступ к файлу ключа ограничен на текущего пользователя, SYSTEM и
-  администраторов (через ACL, без внешних утилит).
-* Ключ вводится через `Read-Host -AsSecureString` и не попадает в вывод.
-* Сам `install.ps1` не содержит никаких ключей.
-
-Ключ всё равно лежит на диске открытым текстом — не пересылай файл
-`cc-*.env` и не добавляй его в репозитории.
+1. Delete `~/.claude/settings.<provider>.json` and `~/.claude/cc-<provider>.env`.
+2. In your PowerShell profile, delete the block between
+   `# >>> claude-code-setup (managed) v1:<provider> >>>` and
+   `# <<< claude-code-setup (managed) v1:<provider> <<<` (and the `v1:ai` block).
+3. Optionally remove Claude Code itself.
 
 ---
 
-## Удаление
+## Repository layout
 
-1. Удали `~/.claude/settings.<провайдер>.json` и `~/.claude/cc-<провайдер>.env`.
-2. В профиле PowerShell удали блок между маркерами
-   `# >>> claude-code-setup (managed) v1:<провайдер> >>>` и
-   `# <<< claude-code-setup (managed) v1:<провайдер> <<<`
-   (там же удали блок `v1:ai`).
-3. При желании — удали сам Claude Code.
-
----
-
-## Документация
-
-* [docs/SETTINGS.md](docs/SETTINGS.md) — ключи конфига и что они делают
-* [docs/PROVIDERS.md](docs/PROVIDERS.md) — совместимость endpoint-ов, добавление своего
-* [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — типовые ошибки и что делать
-* [docs/PTT-ARCHITECTURE.md](docs/PTT-ARCHITECTURE.md) — план push-to-talk поверх Win+H (v2)
-
-## Что в репозитории
-
-Пользователю ничего из этого трогать не нужно — достаточно команды из раздела
-«Запуск». Файлы нужны тем, кто хочет доработать установщик.
-
-| Файл | Зачем |
+| Path | What it is |
 |---|---|
-| `install.ps1` | сам установщик: ставит Claude Code, настраивает провайдера, создаёт конфиг и команду запуска |
-| `install.cmd` | обёртка для запуска из `cmd` |
-| `templates/settings.template.json` | шаблон конфига, который создаётся в `~/.claude/` (секретов нет) |
-| `templates/cc.env.example` | пример формата файла с API-ключом |
-| `tests/Test-Install.ps1` | 83 автопроверки без внешних зависимостей — запускаются в CI и локально |
-| `docs/` | подробности: ключи конфига, совместимость провайдеров, решение проблем, план push-to-talk |
-| `.github/workflows/validate.yml` | CI: парсинг, проверка кодировки, тесты, PSScriptAnalyzer, прогон в песочнице |
-| `.editorconfig`, `.gitignore` | служебное |
+| `install.ps1` | the installer — the only file you need |
+| `install.cmd` | wrapper for running it from `cmd` |
+| `templates/` | the config templates it deploys into `~/.claude/` |
+| `tests/Test-Install.ps1` | 90 automated checks, no external dependencies |
+| `docs/` | detailed documentation |
+| `.github/workflows/validate.yml` | CI: parsing, encoding check, tests, PSScriptAnalyzer, sandbox run |
 
-## Лицензия
+---
+
+## Documentation
+
+Detailed documentation is in Russian:
+[settings keys](docs/SETTINGS.md) · [providers](docs/PROVIDERS.md) ·
+[troubleshooting](docs/TROUBLESHOOTING.md) ·
+[push-to-talk plan](docs/PTT-ARCHITECTURE.md)
+
+---
+
+## License
 
 MIT
 
-## Вопросы и баги
-
-[Issues](https://github.com/denisagilev-creator/claude-code-win-setup/issues) — сюда.
-
----
-
-**Это неофициальный инструмент.** Claude Code — продукт Anthropic; установщик
-просто настраивает его работу со сторонними API-провайдерами. Никаких ключей
-никуда не отправляется, кроме выбранного тобой провайдера.
+**Unofficial tool.** Claude Code is a product of Anthropic; this installer only
+configures it to talk to a third-party API provider.

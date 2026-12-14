@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="790" viewBox="0 0 1040 790" role="img" aria-label="Терминал: установка Claude Code">
+  <rect width="1040" height="790" fill="#010409"/>
+
+  <rect x="0" y="0" width="1040" height="34" fill="#161b22"/>
+  <circle cx="22" cy="17" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="17" r="6" fill="#ffbd2e"/>
+  <circle cx="66" cy="17" r="6" fill="#27c93f"/>
+  <text x="92" y="22" font-family="Consolas, monospace" font-size="13" fill="#8b949e">PowerShell — установка Claude Code</text>
+
+  <text font-family="Consolas, Cascadia Mono, monospace" font-size="13.5" xml:space="preserve">
+    <tspan x="24" y="64"  fill="#e6edf3">  Установщик Claude Code для Windows</tspan>
+    <tspan x="24" y="86"  fill="#30363d">  ────────────────────────────────────</tspan>
+    <tspan x="24" y="108" fill="#3fb950">✓ Claude Code уже установлен: 2.1.346 (Claude Code)</tspan>
+
+    <tspan x="24" y="140" fill="#e6edf3">  Провайдер API:</tspan>
+    <tspan x="24" y="162" fill="#8b949e">   1) DeepSeek напрямую   https://api.deepseek.com/anthropic</tspan>
+    <tspan x="24" y="184" fill="#8b949e">   2) OpenRouter          https://openrouter.ai/api</tspan>
+    <tspan x="24" y="206" fill="#8b949e">   3) RouterAI            https://routerai.com/api   (оплата в рублях)</tspan>
+    <tspan x="24" y="228" fill="#8b949e">   4) Свой Base URL       Anthropic-совместимый endpoint</tspan>
+    <tspan x="24" y="250" fill="#e6edf3">  Выбери провайдера (1-4): </tspan><tspan x="304" y="250" fill="#7ee787">1</tspan>
+    <tspan x="24" y="272" fill="#3fb950">✓ Провайдер: DeepSeek</tspan>
+
+    <tspan x="24" y="304" fill="#58a6ff">▸ Проверяю адрес endpoint-а…</tspan>
+    <tspan x="24" y="326" fill="#3fb950">✓ Endpoint отвечает как Anthropic API (HTTP 401)</tspan>
+
+    <tspan x="24" y="358" fill="#8b949e">  Модель по умолчанию: deepseek-flash</tspan>
+    <tspan x="24" y="380" fill="#e6edf3">  Модель (Enter — по умолчанию): </tspan><tspan x="356" y="380" fill="#7ee787">deepseek-flash</tspan>
+
+    <tspan x="24" y="412" fill="#8b949e">  Использовать [1m]? (Y/n): </tspan><tspan x="264" y="412" fill="#7ee787">y</tspan>
+
+    <tspan x="24" y="444" fill="#e6edf3">  API-ключ (ввод скрыт): </tspan><tspan x="212" y="444" fill="#8b949e">********************************</tspan>
+
+    <tspan x="24" y="476" fill="#3fb950">✓ Создан файл настроек: C:\Users\you\.claude\settings.deepseek.json</tspan>
+    <tspan x="24" y="498" fill="#3fb950">✓ Создан файл ключа: C:\Users\you\.claude\cc-deepseek.env</tspan>
+    <tspan x="24" y="520" fill="#58a6ff">▸ Проверяю ключ запросом к провайдеру…</tspan>
+    <tspan x="24" y="542" fill="#3fb950">✓ Ключ принят провайдером (ok)</tspan>
+
+    <tspan x="24" y="576" fill="#e6edf3">  ┌──────────────────────────────────────────────────────────────┐</tspan>
+    <tspan x="24" y="598" fill="#e6edf3" font-weight="bold">  │  Готово                                                    │</tspan>
+    <tspan x="24" y="620" fill="#e6edf3">  └──────────────────────────────────────────────────────────────┘</tspan>
+
+    <tspan x="24" y="652" fill="#e6edf3">  Запуск:</tspan>
+    <tspan x="24" y="674" fill="#58a6ff">    claude-ai              # последний установленный профиль</tspan>
+    <tspan x="24" y="696" fill="#58a6ff">    claude-deepseek        # конкретный профиль</tspan>
+
+    <tspan x="24" y="730" fill="#3fb950">  ✓ Команда добавлена в профили: текущая оболочка, PowerShell 7</tspan>
+    <tspan x="24" y="760" fill="#8b949e">  🎤 Голосовой ввод: Win + H — встроенная диктовка Windows</tspan>
+  </text>
+</svg>
