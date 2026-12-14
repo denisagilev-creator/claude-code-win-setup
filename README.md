@@ -6,7 +6,41 @@ DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совмес
 Установщик **не поднимает ничего локального**: ни LiteLLM, ни Docker, ни локальный Whisper,
 ни прокси. Только сам Claude Code, один файл настроек и одна команда запуска.
 
+## Запуск
+
+Вставь в PowerShell и нажми Enter. Две строки — загрузка и запуск:
+
+```powershell
+curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+```
+
+Установщик спросит провайдера, модель и API-ключ — и всё. Node.js, Python и Docker
+не нужны. Подробности, другие варианты и все флаги — ниже.
+
+<details>
+<summary><b>Одна строка</b> — если провайдер и модель известны заранее (спросится только ключ)</summary>
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1))) -Preset deepseek
+```
+
+Пресеты: `deepseek` · `openrouter` · `routerai` · `custom`.
+Модель и лимит контекста — как в пресете (`deepseek-flash`, 450000 токенов).
+
+Почему не `irm ... | Invoke-Expression`: команда выполняет текст как список
+команд, и скрипт с блоком `param()` в этом виде не парсится («Непредвиденный
+атрибут "CmdletBinding"»). `& ([scriptblock]::Create(...))` создаёт полноценный
+блок, где параметры работают, и заодно не зависит от наличия алиаса `ie`.
+
+</details>
+
 ## Как это выглядит
+
+<details>
+<summary>Полный транскрипт установки</summary>
+
+```text
 
 ```text
   Установщик Claude Code для Windows
@@ -69,34 +103,11 @@ DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совмес
   Это встроенная диктовка Windows — устанавливать ничего не нужно.
 ```
 
+</details>
+
 Четыре вопроса: провайдер, модель, контекстное окно, ключ. Остальное установщик
 решает сам — проверяет адрес, подтягивает каталог моделей, сверяет вид ключа
 и подтверждает его запросом к провайдеру.
-
----
-
-## Одна команда
-
-Если провайдер и модель известны заранее, спросится **только ключ**:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1))) -Preset deepseek
-```
-
-Пресеты: `deepseek` · `openrouter` · `routerai` · `custom`.
-Модель и лимит контекста — как в пресете (`deepseek-flash`, 450000 токенов).
-
-Если нужен выбор — короче, но с четырьмя вопросами:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
-```
-
-> Почему такая конструкция, а не `irm ... | Invoke-Expression`: команда
-> `Invoke-Expression` выполняет текст как список команд, и скрипт с блоком
-> `param()` в этом виде не парсится («Непредвиденный атрибут "CmdletBinding"»).
-> `& ([scriptblock]::Create(...))` создаёт полноценный блок, где параметры
-> работают, и заодно не зависит от наличия алиаса `ie`.
 
 ---
 
@@ -114,13 +125,9 @@ Node.js, Python, Docker и прочее **не требуются** — Claude C
 
 ## Установка
 
-### Вариант 1 — одна строка
+Команда из раздела «Запуск» — основная. Ниже варианты и подробности.
 
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
-```
-
-### Вариант 2 — из файла (рекомендуется)
+### Из файла в текущей папке
 
 ```powershell
 curl.exe -L -o install.ps1 https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
@@ -128,12 +135,9 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 `-ExecutionPolicy Bypass` действует только на этот один запуск и ничего в системе
-не меняет.
+не меняет. Все варианты прописывают команду во **все** установленные PowerShell (5.1 и 7).
 
-Оба варианта прописывают команду во **все** установленные PowerShell (5.1 и 7).
-Запуск через `irm | Invoke-Expression` не закрывает окно PowerShell — установщик это учитывает.
-
-### Вариант 3 — через cmd
+### Через cmd
 
 ```cmd
 install.cmd
@@ -286,3 +290,13 @@ claude-deepseek      # конкретный профиль
 ## Лицензия
 
 MIT
+
+## Вопросы и баги
+
+[Issues](https://github.com/denisagilev-creator/claude-code-win-setup/issues) — сюда.
+
+---
+
+**Это неофициальный инструмент.** Claude Code — продукт Anthropic; установщик
+просто настраивает его работу со сторонними API-провайдерами. Никаких ключей
+никуда не отправляется, кроме выбранного тобой провайдера.
