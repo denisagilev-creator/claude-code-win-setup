@@ -28,7 +28,7 @@
       * проверяет ключ реальным запросом и при 401 предлагает ввести его заново.
 
 .EXAMPLE
-    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 
 .EXAMPLE
     .\install.ps1 -Provider DeepSeek -Model deepseek-flash -ApiKey $env:DEEPSEEK_KEY -NonInteractive

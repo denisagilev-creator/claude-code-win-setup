@@ -89,8 +89,13 @@ DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совмес
 Если нужен выбор — короче, но с четырьмя вопросами:
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 ```
+
+> Почему полное имя `Invoke-Expression`, а не привычный алиас `ie`: алиас `ie`
+> есть не во всех сборках PowerShell — на некоторых машинах его убирают из
+> таблицы алиасов, и команда падает с «Имя "ie" не распознано». Полное имя
+> работает везде.
 
 ---
 
@@ -111,7 +116,7 @@ Node.js, Python, Docker и прочее **не требуются** — Claude C
 ### Вариант 1 — одна строка
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 ```
 
 ### Вариант 2 — из файла (рекомендуется)
@@ -125,7 +130,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 не меняет.
 
 Оба варианта прописывают команду во **все** установленные PowerShell (5.1 и 7).
-Запуск через `irm | ie` не закрывает окно PowerShell — установщик это учитывает.
+Запуск через `irm | Invoke-Expression` не закрывает окно PowerShell — установщик это учитывает.
 
 ### Вариант 3 — через cmd
 

@@ -212,6 +212,23 @@ $probe = Test-AnthropicEndpoint -BaseUrl 'https://nonexistent-endpoint.invalid'
 Assert-Equal 0 $probe.Status 'недоступный endpoint даёт Status 0, а не исключение'
 
 # ---------------------------------------------------------------------------
+Write-Host 'Документация' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+$readme = Get-Content (Join-Path $RepoRoot 'README.md') -Raw -Encoding UTF8
+
+# Алиас `ie` есть не во всех сборках PowerShell — в инструкциях должно быть
+# полное имя cmdlet-а, иначе команда падает на части машин.
+Assert-True ($readme -notmatch '\|\s*ie\b') 'в README не используется ненадёжный алиас ie'
+Assert-True ($readme -match 'Invoke-Expression') 'в README есть команда с Invoke-Expression'
+Assert-True ($readme -notmatch 'OWNER/REPO') 'в README не осталось плейсхолдера OWNER/REPO'
+
+$scriptText = Get-Content -LiteralPath $Script -Raw
+Assert-True ($scriptText -match 'irm https://raw\.githubusercontent\.com/\S+ \| Invoke-Expression') `
+    'в примере install.ps1 используется полное имя Invoke-Expression'
+Assert-True ($scriptText -notmatch 'OWNER/REPO') 'в install.ps1 не осталось плейсхолдера OWNER/REPO'
+
+# ---------------------------------------------------------------------------
 Write-Host 'Внутренние параметры' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 

@@ -104,7 +104,7 @@ npm install -g @anthropic-ai/claude-code
 
 Windows PowerShell 5.1 (`powershell.exe`) и PowerShell 7 (`pwsh`) используют
 **разные** файлы профиля. Установщик правит оба, но только если запущен
-**из файла** (`.\install.ps1` или `install.cmd`). Вариант `irm | ie` правит
+**из файла** (`.\install.ps1` или `install.cmd`). Вариант `irm | Invoke-Expression` правит
 профиль только текущей оболочки.
 
 Перечитать профиль вручную:
