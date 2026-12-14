@@ -283,6 +283,13 @@ Assert-Equal $realProfileHashBefore $realProfileHashAfter 'настоящий п
 Write-Host 'Проверка скачанного установщика' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 
+# npm и winget пишут предупреждения в stderr. При ErrorActionPreference='Stop'
+# такое предупреждение прерывало установку на самом ровном месте.
+$stderrRes = Invoke-Native -Exe (Join-Path $env:SystemRoot 'System32\cmd.exe') `
+                           -Arguments @('/c', 'echo предупреждение 1>&2')
+Assert-Equal 0 $stderrRes.ExitCode 'вывод в stderr не прерывает скрипт'
+Assert-True ($stderrRes.Output.Count -ge 1) 'вывод stderr захватывается, а не теряется'
+
 # На живой машине установщик однажды получил HTML-страницу вместо скрипта
 # и выполнил её как PowerShell. Проверка обязана отвергать такой ответ.
 

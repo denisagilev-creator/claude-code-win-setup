@@ -528,6 +528,25 @@ function Refresh-Path {
     $env:Path = ($parts -join ';')
 }
 
+function Invoke-Native {
+    <# Запускает нативную команду. Вывод в stderr не прерывает скрипт:
+       npm и winget пишут туда предупреждения, а при ErrorActionPreference='Stop'
+       такое предупреждение становится фатальной ошибкой. #>
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [string[]]$Arguments = @()
+    )
+
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Exe @Arguments 2>&1
+        return [pscustomobject]@{ Output = @($output); ExitCode = $LASTEXITCODE }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Install-ClaudeCodeViaNpm {
     <# Установка через npm. Бинарники Windows публикуются в самом npm
        (@anthropic-ai/claude-code-win32-x64), поэтому этот путь работает даже
@@ -538,8 +557,10 @@ function Install-ClaudeCodeViaNpm {
         $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
         if ($winget) {
             Write-Step 'Сначала ставлю Node.js…'
-            & $winget.Source install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements 2>&1 |
-                Select-Object -Last 4 | ForEach-Object { Write-Note "  $_" }
+            $nodeRes = Invoke-Native -Exe $winget.Source -Arguments @(
+                'install', '--id', 'OpenJS.NodeJS.LTS', '--exact',
+                '--accept-package-agreements', '--accept-source-agreements')
+            ($nodeRes.Output | Select-Object -Last 4) | ForEach-Object { Write-Note "  $_" }
             Refresh-Path
         }
     }
@@ -550,11 +571,36 @@ function Install-ClaudeCodeViaNpm {
         return $false
     }
 
-    $out = & $npm.Source install -g @anthropic-ai/claude-code 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    $res = Invoke-Native -Exe $npm.Source -Arguments @('install', '-g', '@anthropic-ai/claude-code')
+    if ($res.ExitCode -ne 0) {
         Write-Warn 'npm не справился:'
-        ($out | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
+        ($res.Output | Select-Object -Last 8) | ForEach-Object { Write-Note "  $_" }
         return $false
+    }
+
+    # npm 11 может пропустить postinstall (политика allowScripts) — а он нужен:
+    # именно он копирует нативный бинарник вместо заглушки в bin\claude.exe.
+    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    $npmRoot = ''
+    if ($rootRes.ExitCode -eq 0 -and $rootRes.Output.Count -gt 0) {
+        $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
+    }
+    if ($npmRoot) {
+        $postInstall = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
+        if (Test-Path -LiteralPath $postInstall) {
+            $node = Get-Command 'node' -ErrorAction SilentlyContinue
+            if ($node) {
+                $piRes = Invoke-Native -Exe $node.Source -Arguments @($postInstall)
+                if ($piRes.ExitCode -eq 0) {
+                    Write-Ok 'postinstall выполнен: нативный бинарник подставлен'
+                } else {
+                    Write-Warn 'postinstall не отработал:'
+                    ($piRes.Output | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
+                }
+            } else {
+                Write-Warn 'Не найден node для запуска postinstall — команда claude может не заработать.'
+            }
+        }
     }
 
     Refresh-Path
@@ -599,10 +645,12 @@ function Install-ClaudeCode {
         $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
         if ($winget) {
             Write-Step 'Пробую winget…'
-            $wgOut = & $winget.Source install --id Anthropic.ClaudeCode --exact --accept-package-agreements --accept-source-agreements 2>&1
-            if ($LASTEXITCODE -ne 0) {
+            $wgRes = Invoke-Native -Exe $winget.Source -Arguments @(
+                'install', '--id', 'Anthropic.ClaudeCode', '--exact',
+                '--accept-package-agreements', '--accept-source-agreements')
+            if ($wgRes.ExitCode -ne 0) {
                 Write-Warn 'winget не справился:'
-                ($wgOut | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
+                ($wgRes.Output | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
             }
             Refresh-Path
             Ensure-BinOnPath
