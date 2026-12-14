@@ -1,0 +1,1151 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Установщик Claude Code для Windows: ставит сам Claude Code, спрашивает провайдера,
+    модель и API-ключ, создаёт отдельный файл настроек и команду запуска в PowerShell.
+
+.DESCRIPTION
+    Скрипт ничего не ломает и не затирает: существующий ~/.claude/settings.json не
+    трогается, вместо него создаётся ~/.claude/settings.<провайдер>.json, который
+    подключается флагом --settings.
+
+    Провайдеры:
+      1) DeepSeek напрямую   https://api.deepseek.com/anthropic
+      2) OpenRouter          https://openrouter.ai/api
+      3) RouterAI            https://routerai.com/api   (оплата в рублях)
+      4) Свой Base URL       любой endpoint с диалектом Anthropic Messages API
+                             (POST {base}/v1/messages). Официальный Anthropic —
+                             base URL https://api.anthropic.com
+
+    Секреты отделены от конфига:
+      ~/.claude/settings.<провайдер>.json  — без секретов, можно шарить
+      ~/.claude/cc-<провайдер>.env         — ключ, доступ закрыт на текущего пользователя
+
+    Что делает установщик помимо вопросов:
+      * проверяет, что endpoint отвечает как Anthropic Messages API;
+      * подтягивает каталог моделей провайдера и сам решает вопрос про [1m]
+        и про достаточность контекстного окна;
+      * проверяет ключ реальным запросом и при 401 предлагает ввести его заново.
+
+.EXAMPLE
+    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+
+.EXAMPLE
+    .\install.ps1 -Provider DeepSeek -Model deepseek-flash -ApiKey $env:DEEPSEEK_KEY -NonInteractive
+
+.NOTES
+    Установщик НЕ поднимает локальных сервисов: ни LiteLLM, ни Docker, ни
+    локального Whisper. Только Claude Code + два файла в ~/.claude.
+#>
+
+[CmdletBinding()]
+param(
+    # --- интерактивные параметры (можно задать заранее, например для CI) ---
+    [ValidateSet('DeepSeek', 'OpenRouter', 'RouterAI', 'Custom')]
+    [string]$Provider,
+
+    [string]$Model,
+    [string]$ApiKey,
+    [string]$BaseUrl,
+    [ValidateSet('bearer', 'x-api-key')]
+    [string]$AuthStyle = 'bearer',
+    [int]$ContextWindow = 450000,
+    [Nullable[bool]]$Use1MContext = $null,
+
+    [switch]$NonInteractive,
+    [switch]$SkipClaudeInstall,
+    [switch]$NoSmokeTest,
+    [switch]$SkipMain          # внутренний: только загрузить функции (для тестов)
+)
+
+$ErrorActionPreference = 'Stop'
+
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+# ---------------------------------------------------------------------------
+# Константы
+# ---------------------------------------------------------------------------
+
+$script:ClaudeDir  = Join-Path $env:USERPROFILE '.claude'
+$script:ClaudeBin  = Join-Path $env:USERPROFILE '.local\bin'
+$script:InstallUri = 'https://claude.ai/install.ps1'
+
+$script:ProviderCatalog = @(
+    [pscustomobject]@{
+        Name         = 'DeepSeek'
+        Slug         = 'deepseek'
+        BaseUrl      = 'https://api.deepseek.com/anthropic'
+        DefaultModel = 'deepseek-flash'
+        Models       = @('deepseek-flash', 'deepseek-v4-pro')
+        KeyHint      = 'https://platform.deepseek.com/api_keys'
+        ModelHint    = 'https://api-docs.deepseek.com/'
+        Default1M    = $true
+        AskBaseUrl   = $false
+    },
+    [pscustomobject]@{
+        Name         = 'OpenRouter'
+        Slug         = 'openrouter'
+        BaseUrl      = 'https://openrouter.ai/api'
+        DefaultModel = 'deepseek/deepseek-v4.1-flash'
+        Models       = @('deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017')
+        KeyHint      = 'https://openrouter.ai/keys'
+        ModelHint    = 'https://openrouter.ai/models'
+        Default1M    = $true
+        AskBaseUrl   = $false
+    },
+    [pscustomobject]@{
+        Name         = 'RouterAI'
+        Slug         = 'routerai'
+        BaseUrl      = 'https://routerai.com/api'
+        DefaultModel = 'deepseek/deepseek-v4.1-flash'
+        Models       = @('deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017')
+        KeyHint      = 'https://routerai.com'
+        ModelHint    = 'https://routerai.com/models'
+        Default1M    = $false
+        AskBaseUrl   = $true
+    },
+    [pscustomobject]@{
+        Name         = 'Custom'
+        Slug         = 'custom'
+        BaseUrl      = ''
+        DefaultModel = 'claude-sonnet-4-5'
+        Models       = @()
+        KeyHint      = 'ключ вашего endpoint-а'
+        ModelHint    = 'имя модели в том же виде, в каком её отдаёт ваш endpoint'
+        Default1M    = $false
+        AskBaseUrl   = $true
+    }
+)
+
+# Признаки ключей по префиксу — чтобы предупредить о несовпадении ключа и endpoint-а.
+$script:KeySignatures = @(
+    [pscustomobject]@{ Pattern = '^sk-or-v1-'; Label = 'OpenRouter';    BaseUrl = 'https://openrouter.ai/api' }
+    [pscustomobject]@{ Pattern = '^sk-ant-';   Label = 'Anthropic';    BaseUrl = 'https://api.anthropic.com' }
+    [pscustomobject]@{ Pattern = '^sk-cp-';    Label = 'MiniMax';      BaseUrl = 'https://api.minimax.io/anthropic' }
+    [pscustomobject]@{ Pattern = '^sk-[0-9a-f]{32}$'; Label = 'DeepSeek'; BaseUrl = 'https://api.deepseek.com/anthropic' }
+)
+
+# Шаблон альтернативного settings.json — БЕЗ СЕКРЕТОВ.
+# Держится в двух местах: здесь (чтобы скрипт работал и через `irm | ie`, где нет
+# доступа к файлам репозитория) и в templates/settings.template.json (чтобы его
+# можно было прочитать глазами). Если файл рядом со скриптом есть — он и используется.
+$script:EmbeddedTemplate = @'
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "{{BASE_URL}}",
+    "ANTHROPIC_MODEL": "{{MODEL}}",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "{{MODEL}}",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "{{MODEL}}",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "{{MODEL}}",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "{{CONTEXT_WINDOW}}",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+    "ENABLE_TOOL_SEARCH": "false"
+  },
+  "model": "sonnet",
+  "effortLevel": "high",
+  "permissions": {
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)"
+    ]
+  }
+}
+'@
+
+# ---------------------------------------------------------------------------
+# Вывод
+# ---------------------------------------------------------------------------
+
+function Write-Step { param([string]$Text) Write-Host "▸ $Text" -ForegroundColor Cyan }
+function Write-Ok   { param([string]$Text) Write-Host "✓ $Text" -ForegroundColor Green }
+function Write-Warn { param([string]$Text) Write-Host "! $Text" -ForegroundColor Yellow }
+function Write-Fail { param([string]$Text) Write-Host "✗ $Text" -ForegroundColor Red }
+function Write-Note { param([string]$Text) Write-Host "  $Text" -ForegroundColor DarkGray }
+
+# ---------------------------------------------------------------------------
+# Файловые помощники
+# ---------------------------------------------------------------------------
+
+function Get-SettingsTemplate {
+    if ($PSScriptRoot) {
+        $candidate = Join-Path $PSScriptRoot 'templates\settings.template.json'
+        if (Test-Path -LiteralPath $candidate) {
+            return (Get-Content -LiteralPath $candidate -Raw -Encoding UTF8)
+        }
+    }
+    return $script:EmbeddedTemplate
+}
+
+function Set-FileContent {
+    <# Пишет текст в файл с явной кодировкой — чтобы не словить сюрприз с BOM. #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Content,
+        [ValidateSet('utf8', 'utf8bom', 'utf16le')][string]$Encoding = 'utf8'
+    )
+
+    switch ($Encoding) {
+        'utf8'    { $enc = New-Object System.Text.UTF8Encoding($false) }
+        'utf8bom' { $enc = New-Object System.Text.UTF8Encoding($true) }
+        'utf16le' { $enc = New-Object System.Text.UnicodeEncoding($false, $true) }
+    }
+
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    [System.IO.File]::WriteAllText($Path, $Content, $enc)
+}
+
+function Get-FileWithEncoding {
+    <# Читает файл и возвращает @{ Text; Encoding }, сохраняя исходную кодировку. #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return @{ Text = ''; Encoding = 'utf8' }
+    }
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        return @{ Text = [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3); Encoding = 'utf8bom' }
+    }
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        return @{ Text = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2); Encoding = 'utf16le' }
+    }
+    return @{ Text = [System.Text.Encoding]::UTF8.GetString($bytes); Encoding = 'utf8' }
+}
+
+function Backup-File {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $target = "$Path.bak-$stamp"
+    Copy-Item -LiteralPath $Path -Destination $target -Force
+    return $target
+}
+
+function Protect-KeyFile {
+    <# Закрывает доступ к файлу с ключом: только текущий пользователь, SYSTEM и
+       администраторы. Используются SID, а не имена групп — чтобы работало и на
+       нерусской Windows. #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $acl.SetAccessRuleProtection($true, $false)   # наследование выключить
+        foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRule($rule) }
+
+        $sids = @(
+            [System.Security.Principal.WindowsIdentity]::GetCurrent().User,
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')),
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'))
+        )
+        foreach ($sid in $sids) {
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $sid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            [void]$acl.AddAccessRule($rule)
+        }
+
+        Set-Acl -LiteralPath $Path -AclObject $acl
+        return $true
+    } catch {
+        Write-Warn "Не удалось закрыть доступ к файлу ключа: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Профиль PowerShell
+# ---------------------------------------------------------------------------
+
+function Get-ShellProfilePath {
+    <# Путь профиля текущей оболочки. Если $PROFILE недоступен (редкие
+       окружения) — считаем путь вручную. #>
+    $path = $null
+    try { $path = $PROFILE.CurrentUserCurrentHost } catch { $path = $null }
+
+    if ([string]::IsNullOrWhiteSpace($path)) {
+        $dir = if ($PSVersionTable.PSEdition -eq 'Core') { 'Documents\PowerShell' } else { 'Documents\WindowsPowerShell' }
+        $path = Join-Path $HOME ($dir + '\Microsoft.PowerShell_profile.ps1')
+    }
+    return $path
+}
+
+function Get-ProfilePathOfShell {
+    <# Путь профиля другой оболочки: спрашиваем у неё самой. #>
+    param([Parameter(Mandatory)][string]$Exe)
+
+    # Внутри только одинарные кавычки: двойные не выживают при передаче
+    # аргумента нативной команде — PowerShell переписывает их, и команда падает.
+    $probeCmd = '$p=$PROFILE.CurrentUserCurrentHost; ' +
+                'if([string]::IsNullOrWhiteSpace($p)){' +
+                '$d=if($PSVersionTable.PSEdition -eq ''Core''){''Documents\PowerShell''}else{''Documents\WindowsPowerShell''};' +
+                '$p=Join-Path $HOME ($d+''\Microsoft.PowerShell_profile.ps1'')}; $p'
+
+    try {
+        $probe = & $Exe -NoProfile -Command $probeCmd 2>$null
+    } catch {
+        return $null
+    }
+
+    if (-not $probe) { return $null }
+    $first = ($probe | Select-Object -First 1)
+    if (-not $first) { return $null }
+    return $first.ToString().Trim()
+}
+
+function Get-ProviderBlock {
+    <# Управляемый блок: команда запуска конкретного провайдера. #>
+    param(
+        [Parameter(Mandatory)][string]$Slug,
+        [Parameter(Mandatory)][string]$SettingsFileName,
+        [Parameter(Mandatory)][string]$KeyFileName
+    )
+
+    return @"
+# >>> claude-code-setup (managed) v1:$Slug >>>
+function claude-$Slug {
+    `$keyFile = "`$HOME\.claude\$KeyFileName"
+    if (Test-Path -LiteralPath `$keyFile) {
+        foreach (`$line in Get-Content -LiteralPath `$keyFile) {
+            if (`$line -match '^\s*([^#=\s]+)\s*=\s*(.*)$') {
+                [Environment]::SetEnvironmentVariable(`$matches[1], `$matches[2].Trim(), 'Process')
+            }
+        }
+    }
+    claude --settings "`$HOME\.claude\$SettingsFileName" @args
+}
+# <<< claude-code-setup (managed) v1:$Slug <<<
+"@
+}
+
+function Get-AliasBlock {
+    <# Управляемый блок: универсальная команда на последний установленный профиль. #>
+    param([Parameter(Mandatory)][string]$TargetSlug)
+
+    return @"
+# >>> claude-code-setup (managed) v1:ai >>>
+function claude-ai {
+    if (Get-Command 'claude-$TargetSlug' -ErrorAction SilentlyContinue) { claude-$TargetSlug @args } else { claude @args }
+}
+# <<< claude-code-setup (managed) v1:ai <<<
+"@
+}
+
+function Install-ProfileBlock {
+    <# Заменяет управляемые блоки в профиле, сохраняя остальное содержимое и кодировку. #>
+    param(
+        [Parameter(Mandatory)][string]$ProfilePath,
+        [Parameter(Mandatory)][string[]]$Slugs,
+        [Parameter(Mandatory)][string]$Block
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ProfilePath)) {
+        throw 'Путь к профилю определить не удалось.'
+    }
+
+    $existing = Get-FileWithEncoding -Path $ProfilePath
+    $text     = $existing.Text
+
+    foreach ($s in $Slugs) {
+        $pattern = '(?ms)^[ \t]*# >>> claude-code-setup \(managed\) v1:' + [regex]::Escape($s) +
+                   ' >>>.*?^[ \t]*# <<< claude-code-setup \(managed\) v1:' + [regex]::Escape($s) + ' <<<[ \t]*\r?\n?'
+        $text = [regex]::Replace($text, $pattern, '')
+    }
+
+    if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $text += "`r`n" }
+    $text = $text.TrimEnd() + "`r`n`r`n" + $Block.Trim() + "`r`n"
+
+    $backup = Backup-File -Path $ProfilePath
+    Set-FileContent -Path $ProfilePath -Content $text -Encoding $existing.Encoding
+
+    return $backup
+}
+
+function Update-ShellProfiles {
+    <# Обновляет профиль текущей оболочки + Windows PowerShell 5.1 + PowerShell 7.
+       Профили других оболочек правятся из этого процесса: их путь узнаётся
+       запуском самой оболочки, без исполнения скриптов в ней. #>
+    param(
+        [Parameter(Mandatory)][string]$Slug,
+        [Parameter(Mandatory)][string]$SettingsFileName,
+        [Parameter(Mandatory)][string]$KeyFileName
+    )
+
+    $providerBlock = Get-ProviderBlock -Slug $Slug -SettingsFileName $SettingsFileName -KeyFileName $KeyFileName
+    $aliasBlock    = Get-AliasBlock -TargetSlug $Slug
+    $combined      = $providerBlock.Trim() + "`r`n`r`n" + $aliasBlock.Trim()
+    $done          = @{}
+    $updated       = New-Object System.Collections.Generic.List[string]
+
+    # 1. Текущая оболочка
+    try {
+        $current = Get-ShellProfilePath
+        Install-ProfileBlock -ProfilePath $current -Slugs @($Slug, 'ai') -Block $combined | Out-Null
+        $done[$current.ToLower()] = $true
+        $updated.Add('текущая оболочка')
+    } catch {
+        Write-Warn "Не удалось обновить профиль текущей оболочки: $($_.Exception.Message)"
+    }
+
+    # 2. Другие оболочки
+    $targets = @()
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $ps51) { $targets += @{ Exe = $ps51; Name = 'Windows PowerShell 5.1' } }
+
+    $pwsh = Get-Command 'pwsh' -ErrorAction SilentlyContinue
+    if ($pwsh) { $targets += @{ Exe = $pwsh.Source; Name = 'PowerShell 7' } }
+
+    foreach ($t in $targets) {
+        $profilePath = Get-ProfilePathOfShell -Exe $t.Exe
+        if (-not $profilePath) {
+            Write-Warn "Не удалось определить профиль для $($t.Name)"
+            continue
+        }
+        if ($done.ContainsKey($profilePath.ToLower())) { continue }
+
+        try {
+            Install-ProfileBlock -ProfilePath $profilePath -Slugs @($Slug, 'ai') -Block $combined | Out-Null
+            $done[$profilePath.ToLower()] = $true
+            $updated.Add($t.Name)
+        } catch {
+            Write-Warn "Не удалось обновить профиль $($t.Name): $($_.Exception.Message)"
+        }
+    }
+
+    return $updated
+}
+
+# ---------------------------------------------------------------------------
+# PATH
+# ---------------------------------------------------------------------------
+
+function Ensure-BinOnPath {
+    <# Добавляет %USERPROFILE%\.local\bin в User PATH и в текущую сессию. #>
+    $bin = $script:ClaudeBin
+    if (-not (Test-Path -LiteralPath $bin)) { return }
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($null -eq $userPath) { $userPath = '' }
+    $parts = $userPath -split ';' | Where-Object { $_ -ne '' }
+
+    if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
+        try {
+            [Environment]::SetEnvironmentVariable('Path', (($parts + $bin) -join ';'), 'User')
+            Write-Ok "Добавлено в пользовательский PATH: $bin"
+        } catch {
+            Write-Warn "Не удалось изменить пользовательский PATH: $($_.Exception.Message)"
+        }
+    }
+
+    $sessionParts = $env:Path -split ';' | Where-Object { $_ -ne '' }
+    if (-not ($sessionParts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
+        $env:Path = (($sessionParts + $bin) -join ';')
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Установка Claude Code
+# ---------------------------------------------------------------------------
+
+function Get-ClaudeCommand {
+    $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+
+    $local = Join-Path $script:ClaudeBin 'claude.exe'
+    if (Test-Path -LiteralPath $local) { return $local }
+    return $null
+}
+
+function Install-ClaudeCode {
+    <# Ставит Claude Code нативным установщиком; при неудаче пробует winget. #>
+    Write-Step 'Устанавливаю Claude Code…'
+
+    $installer = $null
+    try {
+        $installer = (Invoke-WebRequest -Uri $script:InstallUri -UseBasicParsing -TimeoutSec 60).Content
+    } catch {
+        Write-Warn "Не удалось скачать установщик: $($_.Exception.Message)"
+    }
+
+    if ($installer) {
+        try {
+            & ([scriptblock]::Create($installer))
+        } catch {
+            Write-Warn "Нативный установщик завершился с ошибкой: $($_.Exception.Message)"
+        }
+    }
+
+    Ensure-BinOnPath
+
+    if (-not (Get-ClaudeCommand)) {
+        $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
+        if ($winget) {
+            Write-Step 'Пробую winget…'
+            try {
+                & $winget.Source install --id Anthropic.ClaudeCode --exact --accept-package-agreements --accept-source-agreements | Out-Null
+            } catch {
+                Write-Warn "winget не справился: $($_.Exception.Message)"
+            }
+            Ensure-BinOnPath
+        }
+    }
+
+    $path = Get-ClaudeCommand
+    if (-not $path) {
+        Write-Fail 'Не удалось установить Claude Code.'
+        Write-Note 'Установите вручную: winget install Anthropic.ClaudeCode'
+        Write-Note 'или посмотрите https://claude.ai/install'
+        return $false
+    }
+
+    Write-Ok "Claude Code: $path"
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# Проверки сети: endpoint и каталог моделей
+# ---------------------------------------------------------------------------
+
+function Get-HttpStatus {
+    <# Достаёт HTTP-код из исключения Invoke-WebRequest (5.1 и 7 по-разному). #>
+    param($Exception)
+
+    $status = 0
+    try {
+        if ($Exception.Response -and $Exception.Response.StatusCode) {
+            $status = [int]$Exception.Response.StatusCode
+        } elseif ($Exception.StatusCode) {
+            $status = [int]$Exception.StatusCode
+        }
+    } catch { }
+    return $status
+}
+
+function Test-AnthropicEndpoint {
+    <# Проверяет, что адрес отвечает как Anthropic Messages API.
+       Ожидаем 401/403 (нужен ключ) или 400 (плохой запрос) — это признак,
+       что путь верный. 404 — путь неверный, 0 — адрес недоступен. #>
+    param([Parameter(Mandatory)][string]$BaseUrl)
+
+    $uri  = "$($BaseUrl.TrimEnd('/'))/v1/messages"
+    $body = '{"model":"probe","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}'
+
+    try {
+        $resp = Invoke-WebRequest -Uri $uri -Method Post -Body $body -ContentType 'application/json' `
+                                  -TimeoutSec 15 -UseBasicParsing -ErrorAction Stop
+        return @{ Status = [int]$resp.StatusCode; Anthropic = $true; Detail = '' }
+    } catch {
+        $status = Get-HttpStatus -Exception $_.Exception
+        if ($status -eq 0) {
+            return @{ Status = 0; Anthropic = $false; Detail = $_.Exception.Message }
+        }
+        $anthropicLike = ($status -in 400, 401, 403, 422)
+        return @{ Status = $status; Anthropic = $anthropicLike; Detail = $_.Exception.Message }
+    }
+}
+
+function Get-ProviderModelCatalog {
+    <# Каталог моделей провайдера. Работает там, где есть OpenAI-совместимый
+       /v1/models (OpenRouter, RouterAI). Для остальных — $null, и используется
+       статический список из пресета. #>
+    param([Parameter(Mandatory)][string]$BaseUrl)
+
+    $root = $BaseUrl.TrimEnd('/')
+    $uris = @("$root/v1/models", "$root/models")
+
+    foreach ($uri in $uris) {
+        try {
+            $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop
+
+            $items = $null
+            if ($resp -and ($resp.PSObject.Properties.Name -contains 'data')) {
+                $items = $resp.data
+            } elseif ($resp -is [System.Array]) {
+                $items = $resp
+            }
+            if (-not $items -or $items.Count -eq 0) { continue }
+
+            $list = @()
+            foreach ($m in $items) {
+                if (-not $m) { continue }
+                $names = $m.PSObject.Properties.Name
+                if (-not ($names -contains 'id')) { continue }
+
+                $ctx = $null
+                if ($names -contains 'context_length') {
+                    $ctx = $m.context_length
+                } elseif (($names -contains 'top_provider') -and $m.top_provider) {
+                    $tpNames = $m.top_provider.PSObject.Properties.Name
+                    if ($tpNames -contains 'max_completion_tokens') { $ctx = $m.top_provider.max_completion_tokens }
+                }
+
+                $list += [pscustomobject]@{ Id = [string]$m.id; Context = $ctx }
+            }
+            if ($list.Count -gt 0) { return $list }
+        } catch { }
+    }
+    return $null
+}
+
+function Get-KeySignature {
+    <# Пытается определить провайдера по виду ключа. #>
+    param([Parameter(Mandatory)][string]$Key)
+
+    foreach ($sig in $script:KeySignatures) {
+        if ($Key -match $sig.Pattern) { return $sig }
+    }
+    return $null
+}
+
+# ---------------------------------------------------------------------------
+# Ввод
+# ---------------------------------------------------------------------------
+
+function Read-Secret {
+    param([string]$Prompt)
+    $secure = Read-Host -Prompt $Prompt -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    return $plain.Trim()
+}
+
+function Read-MaskedSecret {
+    <# Ввод с маской: пользователь видит, что что-то вводит. Если консоль не
+       умеет перехватывать клавиши (ISE, некоторые терминалы) — откат на
+       Read-Host -AsSecureString. #>
+    param([string]$Prompt)
+
+    $sb = New-Object System.Text.StringBuilder
+    $cancelled = $false
+    $supported = $true
+
+    try {
+        Write-Host -NoNewline "$Prompt "
+        while ($true) {
+            $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter') { break }
+            if ($k.Key -eq 'Escape') { $cancelled = $true; break }
+            if ($k.Key -eq 'Backspace') {
+                if ($sb.Length -gt 0) {
+                    [void]$sb.Remove($sb.Length - 1, 1)
+                    Write-Host "`b `b" -NoNewline
+                }
+                continue
+            }
+            if ([char]::IsControl($k.KeyChar)) { continue }
+            [void]$sb.Append($k.KeyChar)
+            Write-Host '*' -NoNewline
+        }
+        Write-Host ''
+    } catch {
+        $supported = $false
+        Write-Host ''
+    }
+
+    if (-not $supported) { return (Read-Secret -Prompt $Prompt) }
+    if ($cancelled) { throw 'Ввод отменён.' }
+    return $sb.ToString().Trim()
+}
+
+function Select-Provider {
+    if ($Provider) {
+        return $script:ProviderCatalog | Where-Object { $_.Name -eq $Provider } | Select-Object -First 1
+    }
+    if ($NonInteractive) { throw 'Не указан -Provider (нужно для -NonInteractive).' }
+
+    Write-Host ''
+    Write-Host '  Провайдер API:' -ForegroundColor White
+    Write-Host '   1) DeepSeek напрямую   https://api.deepseek.com/anthropic' -ForegroundColor Gray
+    Write-Host '   2) OpenRouter          https://openrouter.ai/api' -ForegroundColor Gray
+    Write-Host '   3) RouterAI            https://routerai.com/api   (оплата в рублях)' -ForegroundColor Gray
+    Write-Host '   4) Свой Base URL       Anthropic-совместимый endpoint' -ForegroundColor Gray
+    Write-Host ''
+    Write-Note 'Для официального Anthropic выбери 4 и укажи base URL https://api.anthropic.com'
+
+    while ($true) {
+        $choice = (Read-Host '  Выбери провайдера (1-4)').Trim()
+        switch ($choice) {
+            '1' { return $script:ProviderCatalog[0] }
+            '2' { return $script:ProviderCatalog[1] }
+            '3' { return $script:ProviderCatalog[2] }
+            '4' { return $script:ProviderCatalog[3] }
+            default { Write-Warn 'Нужно число от 1 до 4.' }
+        }
+    }
+}
+
+function Select-BaseUrl {
+    param([Parameter(Mandatory)]$Catalog)
+
+    if ($BaseUrl) { return $BaseUrl.Trim().TrimEnd('/') }
+    if (-not $Catalog.AskBaseUrl) { return $Catalog.BaseUrl }
+    if ($NonInteractive) { throw 'Не указан -BaseUrl (нужно для -NonInteractive).' }
+
+    Write-Host ''
+    Write-Note 'Endpoint должен говорить на диалекте Anthropic Messages API: POST {base}/v1/messages'
+    Write-Note 'OpenAI-совместимые /v1/chat/completions не подойдут.'
+    Write-Note "По умолчанию для этого провайдера: $($Catalog.BaseUrl)"
+    $answer = (Read-Host '  Base URL (Enter — по умолчанию)').Trim()
+    if (-not $answer) { return $Catalog.BaseUrl }
+    return $answer.TrimEnd('/')
+}
+
+function Select-Model {
+    <# Возвращает @{ Id; Context }. Если у провайдера есть живой каталог моделей —
+       показываем его и берём контекст оттуда. #>
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [Parameter(Mandatory)][string]$BaseUrl
+    )
+
+    $live = $null
+    try { $live = Get-ProviderModelCatalog -BaseUrl $BaseUrl } catch { $live = $null }
+
+    if ($Model) {
+        $known = $null
+        if ($live) { $known = ($live | Where-Object { $_.Id -eq $Model } | Select-Object -First 1) }
+        return [pscustomobject]@{ Id = $Model.Trim(); Context = $(if ($known) { $known.Context } else { $null }) }
+    }
+    if ($NonInteractive) { throw 'Не указан -Model (нужно для -NonInteractive).' }
+
+    Write-Host ''
+    if ($live -and $live.Count -gt 0) {
+        $vendor = ''
+        if ($Catalog.DefaultModel -match '^([^/]+)/') { $vendor = $matches[1] }
+
+        $pool = $live
+        if ($vendor) {
+            $byVendor = @($live | Where-Object { $_.Id -like "$vendor/*" })
+            if ($byVendor.Count -gt 0) { $pool = $byVendor }
+        }
+
+        $sorted = @($pool | Sort-Object -Property @{ Expression = { if ($_.Context) { $_.Context } else { 0 } }; Descending = $true })
+        $show   = @($sorted | Select-Object -First 8)
+
+        Write-Note "Каталог моделей провайдера (полный список — $($Catalog.ModelHint)):"
+        $i = 1
+        foreach ($m in $show) {
+            $ctx = if ($m.Context) { "$($m.Context) токенов" } else { 'контекст неизвестен' }
+            Write-Host ("   $i) " + $m.Id + "  ($ctx)") -ForegroundColor Gray
+            $i++
+        }
+        Write-Note "По умолчанию: $($Catalog.DefaultModel)"
+
+        $answer = (Read-Host '  Модель (Enter — по умолчанию, номер — из списка)').Trim()
+        if (-not $answer) {
+            $def = $live | Where-Object { $_.Id -eq $Catalog.DefaultModel } | Select-Object -First 1
+            return [pscustomobject]@{ Id = $Catalog.DefaultModel; Context = $(if ($def) { $def.Context } else { $null }) }
+        }
+        if ($answer -match '^\d+$') {
+            $idx = [int]$answer
+            if ($idx -ge 1 -and $idx -le $show.Count) {
+                return [pscustomobject]@{ Id = $show[$idx - 1].Id; Context = $show[$idx - 1].Context }
+            }
+            Write-Warn 'Нет модели с таким номером — беру модель по умолчанию.'
+            return [pscustomobject]@{ Id = $Catalog.DefaultModel; Context = $null }
+        }
+        $custom = $live | Where-Object { $_.Id -eq $answer } | Select-Object -First 1
+        return [pscustomobject]@{ Id = $answer; Context = $(if ($custom) { $custom.Context } else { $null }) }
+    }
+
+    Write-Note "Модель по умолчанию: $($Catalog.DefaultModel)"
+    if ($Catalog.Models.Count -gt 0) {
+        Write-Note "Известные варианты: $($Catalog.Models -join ', ')"
+    }
+    Write-Note "Список моделей: $($Catalog.ModelHint)"
+
+    $answer = (Read-Host '  Модель (Enter — по умолчанию)').Trim()
+    if (-not $answer) { return [pscustomobject]@{ Id = $Catalog.DefaultModel; Context = $null } }
+    return [pscustomobject]@{ Id = $answer; Context = $null }
+}
+
+function Select-Use1M {
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [AllowNull()][Nullable[int]]$KnownContext
+    )
+
+    if ($null -ne $Use1MContext) { return [bool]$Use1MContext }
+
+    if ($null -ne $KnownContext -and $KnownContext -gt 0) {
+        $use = ($KnownContext -ge 1000000)
+        Write-Note "Контекст модели по каталогу провайдера: $KnownContext токенов → [1m] $(if ($use) { 'включён' } else { 'выключен' })"
+        return $use
+    }
+
+    if ($NonInteractive) { return [bool]$Catalog.Default1M }
+
+    Write-Host ''
+    Write-Note 'Суффикс [1m] включает контекстное окно 1M токенов.'
+    Write-Note 'Нужен, если это поддерживают модель и endpoint; при лимите 450000 — запас прочности.'
+    $hint = if ($Catalog.Default1M) { 'Y' } else { 'N' }
+    Write-Note "Дефолт для этого провайдера: $hint"
+
+    $answer = (Read-Host '  Использовать [1m]? (Y/n)').Trim().ToLower()
+    if (-not $answer) { return [bool]$Catalog.Default1M }
+    return ($answer -notlike 'n*')
+}
+
+function Select-ApiKey {
+    param([Parameter(Mandatory)]$Catalog)
+
+    if ($ApiKey) { return $ApiKey.Trim() }
+    if ($NonInteractive) { throw 'Не указан -ApiKey (нужно для -NonInteractive).' }
+
+    Write-Host ''
+    Write-Note "Ключ: $($Catalog.KeyHint)"
+    return (Read-MaskedSecret -Prompt '  API-ключ (ввод скрыт): ')
+}
+
+# ---------------------------------------------------------------------------
+# Файлы в ~/.claude
+# ---------------------------------------------------------------------------
+
+function New-SettingsFile {
+    <# Пишет settings.<slug>.json. Секретов в нём нет. #>
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [Parameter(Mandatory)][string]$ModelId,
+        [Parameter(Mandatory)][int]$Window
+    )
+
+    $template = Get-SettingsTemplate
+
+    $map = @{
+        '{{BASE_URL}}'       = $Catalog.BaseUrl
+        '{{MODEL}}'          = $ModelId
+        '{{CONTEXT_WINDOW}}' = [string]$Window
+    }
+    foreach ($k in $map.Keys) { $template = $template.Replace($k, $map[$k]) }
+
+    $parsed = $template | ConvertFrom-Json -ErrorAction Stop   # валидация JSON
+
+    $dir = $script:ClaudeDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+
+    $fileName = "settings.$($Catalog.Slug).json"
+    $path     = Join-Path $dir $fileName
+
+    $backup = Backup-File -Path $path
+    $json   = $parsed | ConvertTo-Json -Depth 10
+    Set-FileContent -Path $path -Content ($json + "`r`n") -Encoding 'utf8'
+
+    Write-Ok "Создан файл настроек: $path"
+    if ($backup) { Write-Note "Бэкап прежнего: $backup" }
+
+    return $path
+}
+
+function New-KeyFile {
+    <# Пишет cc-<slug>.env с ключом и закрывает доступ к файлу. #>
+    param(
+        [Parameter(Mandatory)][string]$Slug,
+        [Parameter(Mandatory)][string]$Token,
+        [Parameter(Mandatory)][string]$AuthStyle
+    )
+
+    $dir = $script:ClaudeDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+
+    $varName  = if ($AuthStyle -eq 'x-api-key') { 'ANTHROPIC_API_KEY' } else { 'ANTHROPIC_AUTH_TOKEN' }
+    $fileName = "cc-$Slug.env"
+    $path     = Join-Path $dir $fileName
+
+    $backup = Backup-File -Path $path
+    Set-FileContent -Path $path -Content ("$varName=$Token`r`n") -Encoding 'utf8'
+
+    [void](Protect-KeyFile -Path $path)
+
+    Write-Ok "Создан файл ключа: $path"
+    if ($backup) { Write-Note "Бэкап прежнего: $backup" }
+
+    return $path
+}
+
+function Import-KeyFile {
+    <# Кладёт переменные из cc-<slug>.env в окружение текущего процесса. #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if ($line -match '^\s*([^#=\s]+)\s*=\s*(.*)$') {
+            [Environment]::SetEnvironmentVariable($matches[1], $matches[2].Trim(), 'Process')
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Проверка ключа реальным запросом
+# ---------------------------------------------------------------------------
+
+function Test-ProviderKey {
+    <# Короткий запрос к провайдеру. Возвращает:
+         Ok          — провайдер ответил;
+         Unauthorized — ключ отклонён (401);
+         Unknown     — не удалось понять (нет сети, не пройдена первичная настройка). #>
+    param(
+        [Parameter(Mandatory)][string]$ClaudePath,
+        [Parameter(Mandatory)][string]$SettingsPath,
+        [Parameter(Mandatory)][string]$KeyFile,
+        [int]$TimeoutSec = 60
+    )
+
+    Import-KeyFile -Path $KeyFile
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName  = $ClaudePath
+    $psi.Arguments = '--settings "' + $SettingsPath + '" -p "ok"'
+    $psi.UseShellExecute  = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+
+    try {
+        [void]$proc.Start()
+    } catch {
+        return @{ Ok = $false; Unauthorized = $false; Output = $_.Exception.Message; Raw = '' }
+    }
+
+    # Асинхронное чтение — иначе буфер переполнится и процесс зависнет.
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+
+    if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+        try { $proc.Kill() } catch { }
+        return @{ Ok = $false; Unauthorized = $false; Output = "провайдер не ответил за $TimeoutSec с"; Raw = '' }
+    }
+
+    $stdout = $outTask.Result
+    $stderr = $errTask.Result
+    $raw    = $stdout + "`n" + $stderr
+
+    # Ловим и ответ провайдера (401), и локальную проверку Claude Code —
+    # «Invalid Authorization header value», «Invalid auth token» и т.п.
+    $unauthorized = $raw -match '(?i)401|unauthoriz|authentication_error|invalid[_ ]api[_ ]key|invalid\s+authoriz|invalid\s+auth\s+token|fix external auth'
+    $ok = ($proc.ExitCode -eq 0) -and ($stdout.Trim().Length -gt 0) -and (-not $unauthorized)
+
+    return @{ Ok = $ok; Unauthorized = $unauthorized; Output = $stdout.Trim(); Raw = $raw }
+}
+
+# ---------------------------------------------------------------------------
+# Финальная инструкция
+# ---------------------------------------------------------------------------
+
+function Show-FinalInstructions {
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [Parameter(Mandatory)][string]$ModelId,
+        [Parameter(Mandatory)][string]$SettingsPath,
+        [Parameter(Mandatory)][string]$KeyPath,
+        [Parameter(Mandatory)][string[]]$ProfilesUpdated,
+        [string]$KeyStatus = ''
+    )
+
+    Write-Host ''
+    Write-Host '  ┌──────────────────────────────────────────────────────────────┐' -ForegroundColor Green
+    Write-Host '  │  Готово                                                    │' -ForegroundColor Green
+    Write-Host '  └──────────────────────────────────────────────────────────────┘' -ForegroundColor Green
+    Write-Host ''
+    Write-Note "Провайдер : $($Catalog.Name)"
+    Write-Note "Модель    : $ModelId"
+    Write-Note "Base URL  : $($Catalog.BaseUrl)"
+    Write-Note "Контекст  : $ContextWindow токенов"
+    Write-Note "Конфиг    : $SettingsPath"
+    Write-Note "Ключ      : $KeyPath"
+    if ($KeyStatus) { Write-Note "Проверка  : $KeyStatus" }
+    Write-Host ''
+    Write-Host '  Запуск:' -ForegroundColor White
+    Write-Host "    claude-ai              # последний установленный профиль" -ForegroundColor Cyan
+    Write-Host "    claude-$($Catalog.Slug.PadRight(16)) # конкретный профиль" -ForegroundColor Cyan
+    Write-Host ''
+
+    if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
+        Write-Host "  ✓ Команда добавлена в профили: $($ProfilesUpdated -join ', ')" -ForegroundColor Green
+    }
+    Write-Host '  Перезапусти окно PowerShell (или выполни . $PROFILE), чтобы команда появилась.' -ForegroundColor Gray
+    Write-Host ''
+    Write-Host '  Сменить ключ / модель / лимит контекста:' -ForegroundColor White
+    Write-Note "  ключ     → правь $KeyPath"
+    Write-Note "  модель   → правь $SettingsPath"
+    Write-Note '  или снова запусти install.ps1 — файлы и команды обновятся,'
+    Write-Note '  основной ~/.claude/settings.json не тронут'
+    Write-Host ''
+    Write-Host '  ⚠ Ключ хранится в отдельном файле открытым текстом — не коммить его и не пересылай.' -ForegroundColor Yellow
+    Write-Host ''
+    Write-Host '  🎤 Голосовой ввод: нажми Win + H в любом поле ввода.' -ForegroundColor Cyan
+    Write-Note 'Это встроенная диктовка Windows — устанавливать ничего не нужно.'
+    Write-Host ''
+}
+
+# ---------------------------------------------------------------------------
+# Основной сценарий
+# ---------------------------------------------------------------------------
+
+function Invoke-Setup {
+    Write-Host ''
+    Write-Host '  Установщик Claude Code для Windows' -ForegroundColor White
+    Write-Host '  ────────────────────────────────────' -ForegroundColor DarkGray
+
+    # 1. Предусловия
+    if ($PSVersionTable.PSVersion -lt [version]'5.1') {
+        throw 'Нужен Windows PowerShell 5.1 или новее.'
+    }
+    if (-not (Test-Path -LiteralPath $script:ClaudeDir)) {
+        New-Item -ItemType Directory -Path $script:ClaudeDir -Force | Out-Null
+    }
+
+    # 2. Claude Code
+    $claude = Get-ClaudeCommand
+    if ($claude) {
+        $version = (& $claude --version 2>$null | Select-Object -First 1)
+        Write-Ok "Claude Code уже установлен: $version"
+        Ensure-BinOnPath
+    } elseif ($SkipClaudeInstall) {
+        Write-Warn 'Установка Claude Code пропущена (-SkipClaudeInstall).'
+    } else {
+        if (-not (Install-ClaudeCode)) { throw 'Claude Code не установлен — дальнейшая настройка невозможна.' }
+        $claude = Get-ClaudeCommand
+        if ($claude) {
+            $version = (& $claude --version 2>$null | Select-Object -First 1)
+            Write-Ok "Готово: $version"
+        }
+    }
+
+    # 3. Провайдер
+    $catalog = Select-Provider
+    Write-Ok "Провайдер: $($catalog.Name)"
+
+    $baseUrl = Select-BaseUrl -Catalog $catalog
+    if (-not $baseUrl) { throw 'Base URL не указан.' }
+    if ($baseUrl -notmatch '^https?://') { throw "Base URL должен начинаться с http:// или https:// (получено: $baseUrl)" }
+    if ($baseUrl -match 'api\.openai\.com') {
+        Write-Warn 'OpenAI-совместимый /v1/chat/completions не подойдёт: Claude Code говорит на диалекте Anthropic Messages API.'
+    }
+    $catalog.BaseUrl = $baseUrl
+
+    # 4. Проверка endpoint-а — до ввода ключа, чтобы не тратить время зря
+    Write-Step 'Проверяю адрес endpoint-а…'
+    $probe = Test-AnthropicEndpoint -BaseUrl $baseUrl
+    if ($probe.Status -eq 0) {
+        Write-Warn "Endpoint не отвечает: $($probe.Detail)"
+        Write-Note 'Продолжаю — возможно, проблема с сетью или адресом.'
+    } elseif (-not $probe.Anthropic) {
+        Write-Warn "Endpoint отвечает кодом $($probe.Status) — похоже, это не Anthropic Messages API."
+        Write-Note 'Claude Code отправляет запросы на {base}/v1/messages. Проверь адрес.'
+    } else {
+        Write-Ok "Endpoint отвечает как Anthropic API (HTTP $($probe.Status))"
+    }
+
+    # 5. Модель
+    $pick  = Select-Model -Catalog $catalog -BaseUrl $baseUrl
+    $model = $pick.Id
+
+    # 6. Контекстное окно
+    $use1m = Select-Use1M -Catalog $catalog -KnownContext $pick.Context
+    $modelId = $model
+    if ($use1m -and $modelId -notmatch '\[1m\]$') { $modelId = "$modelId[1m]" }
+
+    if ($null -ne $pick.Context -and $pick.Context -gt 0 -and $pick.Context -lt $ContextWindow) {
+        Write-Warn "Окно модели ($($pick.Context)) меньше лимита автокомпакта ($ContextWindow)."
+        Write-Note 'На длинных диалогах запросы начнут падать — снизь лимит через -ContextWindow.'
+    }
+
+    # 7. Ключ
+    $token = Select-ApiKey -Catalog $catalog
+    if (-not $token) { throw 'API-ключ не указан.' }
+    if ($token.Length -lt 16) { Write-Warn 'Ключ выглядит слишком коротким — проверь, что вставил его целиком.' }
+
+    $signature = Get-KeySignature -Key $token
+    if ($signature) {
+        $expected = $signature.BaseUrl.TrimEnd('/')
+        if ($expected -ne $baseUrl.TrimEnd('/')) {
+            Write-Warn "Ключ похож на ключ $($signature.Label) (обычно $($signature.BaseUrl)), а выбран адрес $baseUrl."
+            Write-Note 'Если провайдер другой — поменяй адрес; если нет — всё в порядке.'
+        }
+    }
+
+    # 8. Файлы
+    $settingsFile = New-SettingsFile -Catalog $catalog -ModelId $modelId -Window $ContextWindow
+    $keyFile      = New-KeyFile -Slug $catalog.Slug -Token $token -AuthStyle $AuthStyle
+
+    # 9. Команда запуска
+    $profiles = Update-ShellProfiles -Slug $catalog.Slug `
+                                    -SettingsFileName ([System.IO.Path]::GetFileName($settingsFile)) `
+                                    -KeyFileName ([System.IO.Path]::GetFileName($keyFile))
+
+    # 10. Проверка ключа реальным запросом
+    $keyStatus = ''
+    if ($NoSmokeTest) {
+        $keyStatus = 'пропущена (-NoSmokeTest)'
+        Write-Note 'Проверка ключа пропущена.'
+    } elseif (-not $claude) {
+        $keyStatus = 'не проверялся (нет CLI)'
+    } else {
+        Write-Step 'Проверяю ключ запросом к провайдеру…'
+        $attempt = 0
+        while ($true) {
+            $attempt++
+            $result = Test-ProviderKey -ClaudePath $claude -SettingsPath $settingsFile -KeyFile $keyFile
+
+            if ($result.Ok) {
+                $keyStatus = 'ключ принят провайдером'
+                Write-Ok "Ключ принят провайдером ($($result.Output))"
+                break
+            }
+
+            if ($result.Unauthorized) {
+                Write-Fail 'Провайдер отклонил ключ (401).'
+                if ($attempt -lt 3 -and -not $NonInteractive) {
+                    $newKey = Read-MaskedSecret -Prompt '  Введи ключ заново (Enter — оставить как есть): '
+                    if ($newKey) {
+                        $keyFile = New-KeyFile -Slug $catalog.Slug -Token $newKey -AuthStyle $AuthStyle
+                        continue
+                    }
+                }
+                $keyStatus = 'ключ отклонён провайдером'
+                Write-Note 'Проверь ключ и адрес: ' + $baseUrl
+                break
+            }
+
+            $keyStatus = 'не удалось подтвердить автоматически'
+            Write-Warn "Не удалось подтвердить ключ автоматически: $($result.Output)"
+            Write-Note 'Это не значит, что ключ плохой — возможно, Claude Code ещё не прошёл первичную настройку.'
+            break
+        }
+    }
+
+    Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
+                          -ProfilesUpdated $profiles -KeyStatus $keyStatus
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Точка входа
+# ---------------------------------------------------------------------------
+
+if (-not $SkipMain) {
+    $exitCode = 1
+    try {
+        $exitCode = Invoke-Setup
+    } catch {
+        Write-Host ''
+        Write-Fail "Установка прервана: $($_.Exception.Message)"
+        Write-Host ''
+        Write-Note 'Основной ~/.claude/settings.json не изменяется ни при каких исходах.'
+        Write-Note 'Типовые ошибки — docs/TROUBLESHOOTING.md в репозитории.'
+    }
+
+    # exit внутри `irm | ie` закрыл бы пользователю окно PowerShell.
+    # Поэтому завершаем процесс только когда скрипт запущен из файла.
+    if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) { exit $exitCode }
+}

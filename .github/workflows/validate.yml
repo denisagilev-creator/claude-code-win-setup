@@ -1,0 +1,110 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  powershell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка синтаксиса
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in @('./install.ps1', './tests/Test-Install.ps1')) {
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile(
+                  (Resolve-Path $file).Path, [ref]$null, [ref]$errors) | Out-Null
+              if ($errors -and $errors.Count -gt 0) {
+                  $errors | ForEach-Object {
+                      Write-Host "::error file=$file,line=$($_.Extent.StartLineNumber):: $($_.Message)"
+                  }
+                  $failed = $true
+              }
+          }
+          if ($failed) { exit 1 }
+          Write-Host 'Синтаксис: OK'
+
+      - name: Проверка кодировки (UTF-8 BOM)
+        shell: pwsh
+        run: |
+          # Windows PowerShell 5.1 читает .ps1 без BOM в однобайтовой кодировке
+          # и ломает парсер на кириллице. Проверяем, чтобы это не всплыло у людей.
+          foreach ($file in @('./install.ps1', './tests/Test-Install.ps1')) {
+              $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $file).Path)
+              $hasBom = $bytes.Length -gt 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+              if (-not $hasBom) {
+                  Write-Host "::error file=$file::Файл сохранён без UTF-8 BOM"
+                  exit 1
+              }
+          }
+          Write-Host 'BOM: OK'
+
+      - name: Юнит-проверки
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ./tests/Test-Install.ps1
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host '::error::Юнит-проверки не прошли'
+              exit 1
+          }
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+          $errors = Invoke-ScriptAnalyzer -Path ./install.ps1 -Severity Error
+          if ($errors) {
+              $errors | ForEach-Object {
+                  Write-Host "::error file=install.ps1,line=$($_.Line):: $($_.Message)"
+              }
+              exit 1
+          }
+          $warnings = Invoke-ScriptAnalyzer -Path ./install.ps1 -Severity Warning
+          foreach ($w in $warnings) {
+              Write-Host "::warning file=install.ps1,line=$($w.Line):: $($w.Message) $($w.RuleName)"
+          }
+          Write-Host "PSScriptAnalyzer: ошибок нет, предупреждений — $($warnings.Count)"
+
+      - name: Прогон установщика в песочнице
+        shell: pwsh
+        run: |
+          # USERPROFILE перенаправлен в отдельный каталог: реальные ~/.claude
+          # и профиль PowerShell на машине CI не затрагиваются.
+          $tmp = Join-Path $env:TEMP ('cc-sandbox-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $env:USERPROFILE = $tmp
+          $env:HOME = $tmp
+
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+              -File ./install.ps1 -Provider DeepSeek -Model deepseek-flash `
+              -ApiKey 'СИНТЕТИЧЕСКИЙ_ПЛЕЙСХОЛДЕР_НЕ_ЖИВОЙ_КЛЮЧ' -NonInteractive -NoSmokeTest -SkipClaudeInstall
+
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host '::error::Установщик вернул ненулевой код возврата'
+              exit 1
+          }
+
+          foreach ($file in @("$tmp\.claude\settings.deepseek.json", "$tmp\.claude\cc-deepseek.env")) {
+              if (-not (Test-Path -LiteralPath $file)) {
+                  Write-Host "::error::Файл не создан: $file"
+                  exit 1
+              }
+          }
+
+          $settings = Get-Content "$tmp\.claude\settings.deepseek.json" -Raw | ConvertFrom-Json
+          if ($settings.env.ANTHROPIC_BASE_URL -ne 'https://api.deepseek.com/anthropic') {
+              Write-Host '::error::В конфиге неверный base URL'
+              exit 1
+          }
+          if ($settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW -ne '450000') {
+              Write-Host '::error::В конфиге неверный лимит контекста'
+              exit 1
+          }
+
+          Write-Host 'Песочница: OK'

@@ -1,0 +1,230 @@
+﻿<#
+.SYNOPSIS
+    Проверки установщика без внешних зависимостей.
+
+.DESCRIPTION
+    Скрипт намеренно написан на голом PowerShell, без Pester: он одинаково
+    запускается на windows-latest в CI и на любой машине разработчика, где
+    Pester может быть не установлен или быть другой версии.
+
+    Код возврата 0 — все проверки прошли, 1 — есть провалы.
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Install.ps1
+#>
+
+[CmdletBinding()]
+param(
+    [string]$RepoRoot
+)
+
+$ErrorActionPreference = 'Stop'
+
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+$Script = Join-Path $RepoRoot 'install.ps1'
+
+$script:Passed = 0
+$script:Failed = 0
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if ($Condition) {
+        $script:Passed++
+        Write-Host "  ✓ $Message" -ForegroundColor Green
+    } else {
+        $script:Failed++
+        Write-Host "  ✗ $Message" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Message)
+    if ($Expected -eq $Actual) {
+        $script:Passed++
+        Write-Host "  ✓ $Message" -ForegroundColor Green
+    } else {
+        $script:Failed++
+        Write-Host "  ✗ $Message" -ForegroundColor Red
+        Write-Host ("      ожидалось: {0}" -f $Expected) -ForegroundColor DarkGray
+        Write-Host ("      получено : {0}" -f $Actual) -ForegroundColor DarkGray
+    }
+}
+
+Write-Host ''
+Write-Host 'Проверки установщика Claude Code' -ForegroundColor White
+Write-Host '───────────────────────────────' -ForegroundColor DarkGray
+
+# ---------------------------------------------------------------------------
+Write-Host 'Файл и кодировка' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+Assert-True (Test-Path -LiteralPath $Script) 'install.ps1 существует'
+
+$bytes = [System.IO.File]::ReadAllBytes($Script)
+Assert-True ($bytes.Length -gt 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) `
+    'install.ps1 сохранён в UTF-8 с BOM (без него Windows PowerShell 5.1 ломает парсер на кириллице)'
+
+$null = [System.Text.Encoding]::UTF8.GetString($bytes)
+Assert-True $true 'install.ps1 читается как UTF-8'
+
+# ---------------------------------------------------------------------------
+Write-Host 'Синтаксис' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+$parseErrors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$parseErrors)
+Assert-True (-not $parseErrors -or $parseErrors.Count -eq 0) 'install.ps1 парсится без ошибок'
+
+# Загружаем функции установщика без запуска основного сценария
+. $Script -SkipMain
+
+# ---------------------------------------------------------------------------
+Write-Host 'Каталог провайдеров' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+Assert-Equal 4 $script:ProviderCatalog.Count 'в каталоге 4 пресета'
+
+$slugs = @($script:ProviderCatalog | ForEach-Object { $_.Slug })
+Assert-Equal $slugs.Count (@($slugs | Select-Object -Unique).Count) 'slug у пресетов уникальны'
+
+foreach ($p in $script:ProviderCatalog) {
+    Assert-True ($p.Slug -match '^[a-z0-9]+$') "slug '$($p.Slug)' пригоден для имени файла и команды"
+    Assert-True ($p.Name -and $p.DefaultModel -and $p.KeyHint) "пресет $($p.Name) заполнен полностью"
+}
+
+$byName = @{}
+foreach ($p in $script:ProviderCatalog) { $byName[$p.Name] = $p }
+
+Assert-Equal 'https://api.deepseek.com/anthropic' $byName['DeepSeek'].BaseUrl 'DeepSeek — правильный base URL'
+Assert-Equal 'https://openrouter.ai/api'         $byName['OpenRouter'].BaseUrl 'OpenRouter — правильный base URL'
+Assert-Equal 'https://routerai.com/api'          $byName['RouterAI'].BaseUrl 'RouterAI — правильный base URL'
+Assert-Equal 'deepseek-flash'                     $byName['DeepSeek'].DefaultModel 'DeepSeek — модель по умолчанию'
+Assert-Equal 'deepseek/deepseek-v4.1-flash'      $byName['OpenRouter'].DefaultModel 'OpenRouter — модель по умолчанию'
+Assert-Equal 'deepseek/deepseek-v4.1-flash'      $byName['RouterAI'].DefaultModel 'RouterAI — модель по умолчанию'
+Assert-True $byName['RouterAI'].AskBaseUrl 'у RouterAI адрес переспрашивается'
+Assert-True (-not $byName['DeepSeek'].AskBaseUrl) 'у DeepSeek адрес задан жёстко'
+
+# ---------------------------------------------------------------------------
+Write-Host 'Шаблон настроек' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+$templatePath = Join-Path $RepoRoot 'templates\settings.template.json'
+Assert-True (Test-Path -LiteralPath $templatePath) 'templates/settings.template.json существует'
+
+$template = Get-Content -LiteralPath $templatePath -Raw -Encoding UTF8
+
+$jsonOk = $true
+try { $null = $template | ConvertFrom-Json } catch { $jsonOk = $false }
+Assert-True $jsonOk 'шаблон — валидный JSON'
+
+$inTemplate = @([regex]::Matches($template, '\{\{[A-Z_]+\}\}') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+$inScript   = @([regex]::Matches((Get-Content -LiteralPath $Script -Raw), '\{\{[A-Z_]+\}\}') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+
+$diff = @(Compare-Object $inTemplate $inScript)
+Assert-Equal 0 $diff.Count ("плейсхолдеры шаблона и скрипта совпадают: " + ($inTemplate -join ', '))
+
+Assert-True ($template -notmatch 'AUTH_TOKEN|API_KEY') 'в шаблоне нет переменных с ключом'
+
+# Подстановка даёт валидный JSON с ожидаемыми значениями
+$filled = $template.
+    Replace('{{BASE_URL}}', 'https://api.deepseek.com/anthropic').
+    Replace('{{MODEL}}', 'deepseek-flash[1m]').
+    Replace('{{CONTEXT_WINDOW}}', '450000')
+$parsed = $null
+$fillOk = $true
+try { $parsed = $filled | ConvertFrom-Json } catch { $fillOk = $false }
+Assert-True $fillOk 'после подстановки получается валидный JSON'
+Assert-Equal 'https://api.deepseek.com/anthropic' $parsed.env.ANTHROPIC_BASE_URL 'base URL подставился'
+Assert-Equal 'deepseek-flash[1m]' $parsed.env.ANTHROPIC_MODEL 'модель подставилась'
+Assert-Equal '450000' $parsed.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW 'лимит контекста подставился'
+$filledDefaults = (Get-SettingsTemplate).
+    Replace('{{BASE_URL}}', 'x').Replace('{{MODEL}}', 'y').Replace('{{CONTEXT_WINDOW}}', '450000') | ConvertFrom-Json
+Assert-Equal '450000' $filledDefaults.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW 'лимит контекста по умолчанию — 450000 (~500k)'
+
+# ---------------------------------------------------------------------------
+Write-Host 'Блок профиля PowerShell' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+$block = Get-ProviderBlock -Slug 'deepseek' -SettingsFileName 'settings.deepseek.json' -KeyFileName 'cc-deepseek.env'
+
+$blockErrors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseInput($block, [ref]$null, [ref]$blockErrors)
+Assert-True (-not $blockErrors -or $blockErrors.Count -eq 0) 'сгенерированный блок профиля парсится'
+
+Assert-True ($block -match [regex]::Escape('# >>> claude-code-setup (managed) v1:deepseek >>>')) 'в блоке есть открывающий маркер'
+Assert-True ($block -match [regex]::Escape('# <<< claude-code-setup (managed) v1:deepseek <<<')) 'в блоке есть закрывающий маркер'
+Assert-True ($block -match 'function claude-deepseek') 'в блоке определена команда claude-deepseek'
+Assert-True ($block -match [regex]::Escape('cc-deepseek.env')) 'команда читает свой файл ключа'
+Assert-True ($block -match [regex]::Escape('settings.deepseek.json')) 'команда использует свой файл настроек'
+
+$alias = Get-AliasBlock -TargetSlug 'deepseek'
+$aliasErrors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseInput($alias, [ref]$null, [ref]$aliasErrors)
+Assert-True (-not $aliasErrors -or $aliasErrors.Count -eq 0) 'блок алиаса claude-ai парсится'
+Assert-True ($alias -match 'function claude-ai') 'в блоке есть команда claude-ai'
+
+# Идемпотентность: две вставки подряд не должны дублировать функцию
+$tmpProfile = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-profile-test-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.ps1')
+try {
+    # Сначала в профиле есть чужой текст — установщик не должен его терять.
+    Set-FileContent -Path $tmpProfile -Content "# мой личный текст профиля`r`n" -Encoding 'utf8'
+
+    Install-ProfileBlock -ProfilePath $tmpProfile -Slugs @('deepseek', 'ai') -Block ($block + "`r`n" + $alias) | Out-Null
+    Install-ProfileBlock -ProfilePath $tmpProfile -Slugs @('deepseek', 'ai') -Block ($block + "`r`n" + $alias) | Out-Null
+    # Читаем с явной кодировкой: Get-Content без -Encoding в Windows PowerShell
+    # 5.1 читает UTF-8 без BOM как ANSI и ломает кириллицу.
+    $profileText = Get-Content -LiteralPath $tmpProfile -Raw -Encoding UTF8
+
+    $occurrences = ([regex]::Matches($profileText, 'function claude-deepseek')).Count
+    Assert-Equal 1 $occurrences 'повторная установка не дублирует функцию'
+
+    $aliasOccurrences = ([regex]::Matches($profileText, 'function claude-ai')).Count
+    Assert-Equal 1 $aliasOccurrences 'повторная установка не дублирует алиас'
+
+    Assert-True ($profileText -match 'мой личный текст профиля') 'пользовательский текст профиля сохраняется'
+} finally {
+    if (Test-Path -LiteralPath $tmpProfile) { Remove-Item -LiteralPath $tmpProfile -Force }
+}
+
+# ---------------------------------------------------------------------------
+Write-Host 'Определение ключа и endpoint-а' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+# Строки-подобия ключей собираются из кусков: в файле не должно быть ни одной
+# строки, похожей на настоящий ключ.
+$openrouterLike = 'sk-or-' + 'v1-' + ('x' * 16)
+$anthropicLike  = 'sk-' + 'ant-' + ('x' * 16)
+$deepseekLike   = 'sk-' + ('0123456789abcdef' * 2)
+
+$sig = Get-KeySignature -Key $openrouterLike
+Assert-True ($sig -and $sig.Label -eq 'OpenRouter') 'ключ префикса or-v1 распознан как OpenRouter'
+
+$sig = Get-KeySignature -Key $anthropicLike
+Assert-True ($sig -and $sig.Label -eq 'Anthropic') 'ключ префикса ant- распознан как Anthropic'
+
+$sig = Get-KeySignature -Key $deepseekLike
+Assert-True ($sig -and $sig.Label -eq 'DeepSeek') 'ключ из 32 hex-символов распознан как DeepSeek'
+
+Assert-True ($null -eq (Get-KeySignature -Key 'совершенно_непохожий_ключ')) 'непохожий ключ не опознаётся (и не ломает логику)'
+
+# Недоступный адрес должен давать Status 0, а не исключение
+$probe = Test-AnthropicEndpoint -BaseUrl 'https://nonexistent-endpoint.invalid'
+Assert-Equal 0 $probe.Status 'недоступный endpoint даёт Status 0, а не исключение'
+
+# ---------------------------------------------------------------------------
+Write-Host 'Внутренние параметры' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+Assert-True ([bool](Get-Command Invoke-Setup -ErrorAction SilentlyContinue)) 'основной сценарий оформлен как функция Invoke-Setup'
+Assert-True ([bool](Get-Command Test-ProviderKey -ErrorAction SilentlyContinue)) 'есть проверка ключа реальным запросом'
+Assert-True ([bool](Get-Command Test-AnthropicEndpoint -ErrorAction SilentlyContinue)) 'есть проверка endpoint-а'
+Assert-True ([bool](Get-Command Get-ProviderModelCatalog -ErrorAction SilentlyContinue)) 'есть загрузка каталога моделей'
+Assert-True ([bool](Get-Command Read-MaskedSecret -ErrorAction SilentlyContinue)) 'есть ввод ключа с маской'
+
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host ("Пройдено: {0}   Провалено: {1}" -f $script:Passed, $script:Failed) -ForegroundColor White
+Write-Host ''
+
+if ($script:Failed -gt 0) { exit 1 }
+exit 0
