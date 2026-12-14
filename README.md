@@ -120,6 +120,7 @@ and keeps backups of the previous versions.
 |---|---|
 | `claude-ai` not found | the profile was not re-read — run `. $PROFILE` or open a new window |
 | `401` | the key was rejected, or it belongs to a different provider than the one selected |
+| `403 Forbidden` from `downloads.claude.ai` | Anthropic's CDN is unreachable from your network — the installer falls back to **npm** on its own (installing Node.js if needed), because the Windows binary is published to the npm registry too |
 | `404` during the endpoint check | wrong base URL — for OpenRouter it is `https://openrouter.ai/api`, **without** a trailing `/v1` |
 | `Could not confirm the key automatically` | not necessarily a bad key — the request may not have reached the provider |
 | "Unexpected attribute CmdletBinding" | the script was piped into `Invoke-Expression`; use the `scriptblock` form or run it from a file |

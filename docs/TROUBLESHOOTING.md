@@ -190,6 +190,23 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 предыдущий раздел: для скрипта с параметрами нужен вариант через scriptblock
 или запуск из файла).
 
+## Установщик не может скачать Claude Code: 403 Forbidden
+
+Обычно значит, что `downloads.claude.ai` недоступен из вашей сети — такое бывает
+в некоторых странах и у部分 провайдеров. Установщик в этом случае **сам**
+переключается на npm: бинарники Windows публикуются в реестре npm
+(`@anthropic-ai/claude-code-win32-x64`), а Node.js доставляется через winget,
+если его нет.
+
+Если всё же не сработало — вручную:
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+npm install -g @anthropic-ai/claude-code
+```
+
+После этого запустите установщик заново — он найдёт уже установленный CLI.
+
 ## Полная отмена установки
 
 1. Удалить `~/.claude/settings.<провайдер>.json` и `~/.claude/cc-<провайдер>.env`.

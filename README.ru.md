@@ -175,6 +175,16 @@ powershell -ExecutionPolicy Bypass -File install.ps1 `
 
 ---
 
+## Если Claude Code не скачивается (403 Forbidden)
+
+Бывает, что `downloads.claude.ai` недоступен из вашей сети. Установщик в этом
+случае **сам** переключается на npm — бинарники Windows публикуются в реестре
+npm, а Node.js доставляется через winget, если его нет. Ничего делать не нужно,
+просто дождись конца. Подробности — в
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+---
+
 ## Что спрашивает установщик
 
 1. **Провайдера**

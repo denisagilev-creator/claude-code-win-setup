@@ -435,28 +435,35 @@ function Update-ShellProfiles {
 # PATH
 # ---------------------------------------------------------------------------
 
-function Ensure-BinOnPath {
-    <# Добавляет %USERPROFILE%\.local\bin в User PATH и в текущую сессию. #>
-    $bin = $script:ClaudeBin
-    if (-not (Test-Path -LiteralPath $bin)) { return }
+function Ensure-PathEntry {
+    <# Добавляет каталог в пользовательский PATH и в PATH текущей сессии. #>
+    param([Parameter(Mandatory)][string]$Directory)
+
+    if (-not $Directory) { return }
+    if (-not (Test-Path -LiteralPath $Directory)) { return }
 
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ($null -eq $userPath) { $userPath = '' }
     $parts = $userPath -split ';' | Where-Object { $_ -ne '' }
 
-    if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
+    if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $Directory.TrimEnd('\') })) {
         try {
-            [Environment]::SetEnvironmentVariable('Path', (($parts + $bin) -join ';'), 'User')
-            Write-Ok "Добавлено в пользовательский PATH: $bin"
+            [Environment]::SetEnvironmentVariable('Path', (($parts + $Directory) -join ';'), 'User')
+            Write-Ok "Добавлено в пользовательский PATH: $Directory"
         } catch {
             Write-Warn "Не удалось изменить пользовательский PATH: $($_.Exception.Message)"
         }
     }
 
     $sessionParts = $env:Path -split ';' | Where-Object { $_ -ne '' }
-    if (-not ($sessionParts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
-        $env:Path = (($sessionParts + $bin) -join ';')
+    if (-not ($sessionParts | Where-Object { $_.TrimEnd('\') -ieq $Directory.TrimEnd('\') })) {
+        $env:Path = (($sessionParts + $Directory) -join ';')
     }
+}
+
+function Ensure-BinOnPath {
+    <# Добавляет %USERPROFILE%\.local\bin в PATH. #>
+    Ensure-PathEntry -Directory $script:ClaudeBin
 }
 
 # ---------------------------------------------------------------------------
@@ -470,6 +477,7 @@ function Get-ClaudeCommand {
 
     $candidates = @(
         (Join-Path $script:ClaudeBin 'claude.exe'),
+        (Join-Path $env:APPDATA 'npm\claude.cmd'),
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\claude.exe'),
         (Join-Path $env:ProgramFiles 'ClaudeCode\claude.exe')
     )
@@ -520,8 +528,43 @@ function Refresh-Path {
     $env:Path = ($parts -join ';')
 }
 
+function Install-ClaudeCodeViaNpm {
+    <# Установка через npm. Бинарники Windows публикуются в самом npm
+       (@anthropic-ai/claude-code-win32-x64), поэтому этот путь работает даже
+       там, где downloads.claude.ai закрыт (403). #>
+    Write-Step 'Пробую npm…'
+
+    if (-not (Get-Command 'npm' -ErrorAction SilentlyContinue)) {
+        $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
+        if ($winget) {
+            Write-Step 'Сначала ставлю Node.js…'
+            & $winget.Source install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements 2>&1 |
+                Select-Object -Last 4 | ForEach-Object { Write-Note "  $_" }
+            Refresh-Path
+        }
+    }
+
+    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    if (-not $npm) {
+        Write-Warn 'npm недоступен, а Node.js не установился.'
+        return $false
+    }
+
+    $out = & $npm.Source install -g @anthropic-ai/claude-code 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn 'npm не справился:'
+        ($out | Select-Object -Last 6) | ForEach-Object { Write-Note "  $_" }
+        return $false
+    }
+
+    Refresh-Path
+    Ensure-PathEntry -Directory (Join-Path $env:APPDATA 'npm')
+    return $true
+}
+
 function Install-ClaudeCode {
-    <# Ставит Claude Code нативным установщиком; при неудаче — через winget. #>
+    <# Ставит Claude Code нативным установщиком; при неудаче — через winget,
+       затем через npm (работает при закрытом downloads.claude.ai). #>
     Write-Step 'Устанавливаю Claude Code…'
 
     # 1. Нативный установщик. Адреса пробуем по очереди и выполняем только то,
@@ -566,10 +609,19 @@ function Install-ClaudeCode {
         }
     }
 
+    # 3. npm — бинарники лежат в самом реестре npm, минуя downloads.claude.ai.
+    if (-not (Get-ClaudeCommand)) {
+        Write-Warn 'Канонические адреса Anthropic недоступны (обычно 403 в некоторых сетях) — ставлю через npm.'
+        [void](Install-ClaudeCodeViaNpm)
+        Refresh-Path
+        Ensure-BinOnPath
+    }
+
     $path = Get-ClaudeCommand
     if (-not $path) {
         Write-Fail 'Не удалось установить Claude Code.'
-        Write-Note 'Установите вручную: winget install Anthropic.ClaudeCode'
+        Write-Note 'Установите вручную: npm install -g @anthropic-ai/claude-code'
+        Write-Note 'или через winget: winget install Anthropic.ClaudeCode'
         Write-Note "или выполните: & ([scriptblock]::Create((irm $($script:BootstrapUri))))"
         return $false
     }
@@ -976,8 +1028,14 @@ function Test-ProviderKey {
     Import-KeyFile -Path $KeyFile
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName  = $ClaudePath
-    $psi.Arguments = '--settings "' + $SettingsPath + '" -p "ok"'
+    if ($ClaudePath -match '\.(cmd|bat)$') {
+        # npm на Windows ставит шим claude.cmd — его нельзя запускать напрямую
+        $psi.FileName  = $env:ComSpec
+        $psi.Arguments = '/c "' + $ClaudePath + '" --settings "' + $SettingsPath + '" -p "ok"'
+    } else {
+        $psi.FileName  = $ClaudePath
+        $psi.Arguments = '--settings "' + $SettingsPath + '" -p "ok"'
+    }
     $psi.UseShellExecute  = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError  = $true
