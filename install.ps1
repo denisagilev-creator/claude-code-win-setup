@@ -1021,12 +1021,16 @@ function Invoke-Setup {
     }
 
     # Пресет: провайдер, модель и адрес уже известны — остаётся спросить ключ.
+    # Присваиваем локально (без $script:): при запуске через scriptblock параметры
+    # живут в области самого блока, а не в script-scope, и $script: имён не
+    # коснётся. Функции ниже читают переменные по цепочке областей, поэтому
+    # локальное значение их тоже увидит.
     if ($Preset) {
         $preset = $script:Presets[$Preset]
-        if (-not $Provider) { $script:Provider = $preset.Provider }
-        if (-not $Model -and $preset.Model) { $script:Model = $preset.Model }
-        if (-not $BaseUrl -and $preset.BaseUrl) { $script:BaseUrl = $preset.BaseUrl }
-        if ($preset.Model -and -not $AskKeyOnly) { $script:AskKeyOnly = $true }
+        if (-not $Provider) { $Provider = $preset.Provider }
+        if (-not $Model -and $preset.Model) { $Model = $preset.Model }
+        if (-not $BaseUrl -and $preset.BaseUrl) { $BaseUrl = $preset.BaseUrl }
+        if ($preset.Model -and -not $AskKeyOnly) { $AskKeyOnly = $true }
         Write-Note "Пресет: $($preset.Provider), модель $($preset.Model)"
     }
 

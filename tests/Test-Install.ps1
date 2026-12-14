@@ -212,6 +212,74 @@ $probe = Test-AnthropicEndpoint -BaseUrl 'https://nonexistent-endpoint.invalid'
 Assert-Equal 0 $probe.Status 'недоступный endpoint даёт Status 0, а не исключение'
 
 # ---------------------------------------------------------------------------
+Write-Host 'Формы запуска' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+# Класс багов, пойманный на живой машине: скрипт с блоком param() нельзя
+# выполнять через Invoke-Expression (парсер считает атрибут CmdletBinding
+# недопустимым), а область видимости переменных при запуске через scriptblock
+# отличается от запуска из файла. Поэтому каждую форму запускаем по-настоящему.
+
+$realProfile = Join-Path $env:USERPROFILE 'Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+$realProfileHashBefore = if (Test-Path -LiteralPath $realProfile) {
+    (Get-FileHash -LiteralPath $realProfile -Algorithm SHA256).Hash
+} else { 'нет файла' }
+
+function Test-InstallerForm {
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][string]$Command
+    )
+
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-form-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+
+    $savedProfile = $env:USERPROFILE
+    $savedHome    = $env:HOME
+    try {
+        $env:USERPROFILE = $tmp
+        $env:HOME        = $tmp
+
+        $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $output = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $Command 2>&1
+        $code = $LASTEXITCODE
+
+        $settingsPath = Join-Path $tmp '.claude\settings.deepseek.json'
+        $keyPath      = Join-Path $tmp '.claude\cc-deepseek.env'
+
+        Assert-Equal 0 $code "$Label — код возврата 0"
+        Assert-True (Test-Path -LiteralPath $settingsPath) "$Label — создан файл настроек"
+        Assert-True (Test-Path -LiteralPath $keyPath) "$Label — создан файл ключа"
+
+        if (Test-Path -LiteralPath $settingsPath) {
+            $cfg = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert-Equal 'https://api.deepseek.com/anthropic' $cfg.env.ANTHROPIC_BASE_URL "$Label — верный base URL"
+            Assert-Equal '450000' $cfg.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW "$Label — верный лимит контекста"
+        }
+    } finally {
+        $env:USERPROFILE = $savedProfile
+        $env:HOME        = $savedHome
+    }
+}
+
+$keyStub = 'СИНТЕТИЧЕСКИЙ_ПЛЕЙСХОЛДЕР_НЕ_ЖИВОЙ_КЛЮЧ'
+$scriptPath = $Script.Replace("'", "''")
+
+Test-InstallerForm -Label 'Запуск из файла' -Command (
+    "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall")
+
+Test-InstallerForm -Label 'Запуск через scriptblock' -Command (
+    "& ([scriptblock]::Create((Get-Content '$scriptPath' -Raw))) -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall")
+
+Test-InstallerForm -Label 'Запуск через scriptblock с явными параметрами' -Command (
+    "& ([scriptblock]::Create((Get-Content '$scriptPath' -Raw))) -Provider DeepSeek -Model deepseek-flash -ApiKey '$keyStub' -AskKeyOnly -NoSmokeTest -SkipClaudeInstall")
+
+$realProfileHashAfter = if (Test-Path -LiteralPath $realProfile) {
+    (Get-FileHash -LiteralPath $realProfile -Algorithm SHA256).Hash
+} else { 'нет файла' }
+Assert-Equal $realProfileHashBefore $realProfileHashAfter 'настоящий профиль PowerShell не тронут'
+
+# ---------------------------------------------------------------------------
 Write-Host 'Документация' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 

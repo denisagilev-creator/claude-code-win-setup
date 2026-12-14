@@ -161,6 +161,35 @@ icacls $HOME\.claude\cc-deepseek.env
 проверить ключ. Это почти ничего не стоит, но если запросы нежелательны —
 переустанови с флагом `-NoSmokeTest`.
 
+## «Непредвиденный атрибут "CmdletBinding"» / «Непредвиденная лексема "param"»
+
+Ошибка парсера при запуске через `Invoke-Expression`:
+
+```powershell
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
+```
+
+`Invoke-Expression` выполняет текст как **список команд**, а не как скрипт с
+блоком `param()` — атрибут `[CmdletBinding()]` в таком контексте недопустим.
+
+Рабочие варианты:
+
+```powershell
+# 1. Через scriptblock — параметры работают
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1))) -Preset deepseek
+
+# 2. Из файла — самый устойчивый
+curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+```
+
+## «Имя "ie" не распознано»
+
+Алиас `ie` есть не во всех сборках PowerShell — на некоторых машинах таблица
+алиасов урезана. Используйте полное имя `Invoke-Expression` (но смотрите
+предыдущий раздел: для скрипта с параметрами нужен вариант через scriptblock
+или запуск из файла).
+
 ## Полная отмена установки
 
 1. Удалить `~/.claude/settings.<провайдер>.json` и `~/.claude/cc-<провайдер>.env`.
