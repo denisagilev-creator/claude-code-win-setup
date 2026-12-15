@@ -24,9 +24,19 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 Установщик спросит провайдера, модель и API-ключ — и всё. Node.js, Python и Docker
 не нужны.
 
+**Одна команда** — вставь в PowerShell и нажми Enter:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+```
+
 **Дальше прочитай итог** — где лежат конфиг и ключ, как их поменять — **и нажми
 Enter**: Claude Code запустится прямо в этом окне. Esc — выйти, запустить позже
 командой `claude-ai`.
+
+> Почему не `irm … | ie`: эта форма выполняет текст как список команд, и скрипт
+> с блоком `param()` так не парсится. `[scriptblock]::Create(...)` делает из него
+> настоящий скрипт — и он работает даже там, где политика запрещает запуск .ps1.
 
 ### Каждое утро потом
 

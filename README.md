@@ -24,11 +24,10 @@ No Docker. No LiteLLM. No local models. **Node.js is not required.**
 
 ## Quick start
 
-Open **PowerShell**, paste these two lines, press Enter:
+One command in PowerShell — paste it and press Enter:
 
 ```powershell
-curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
-powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
 ```
 
 Then:
@@ -40,6 +39,11 @@ Then:
 3. **Press Enter** to start Claude Code right here, or Esc to leave it for later.
 
 That is the whole flow — there is nothing else to type.
+
+> Why not `irm … | ie`? That form runs the text as a list of commands, and a
+> script with a `param()` block does not parse that way. Wrapping it in
+> `[scriptblock]::Create(...)` makes it a real script — and it also works on
+> machines where the execution policy forbids running `.ps1` files.
 
 ### Every morning after that
 

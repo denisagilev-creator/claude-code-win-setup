@@ -262,6 +262,40 @@ function Test-InstallerForm {
             Assert-Equal '450000' $cfg.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW "$Label — верный лимит контекста"
         }
 
+        # Запускатели .cmd — создаются в любом режиме (не зависят от файла
+        # установщика) и работают при любой политике выполнения.
+        $bin = Join-Path $tmp '.claude\bin'
+        Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-ai.cmd')) "$Label — создан запускатель claude-ai.cmd"
+        Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-deepseek.cmd')) "$Label — создан запускатель claude-deepseek.cmd"
+        Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-panel.cmd')) "$Label — создан запускатель claude-panel.cmd"
+
+        $lastFile = Join-Path $tmp '.claude\cc-last.txt'
+        Assert-True (Test-Path -LiteralPath $lastFile) "$Label — запомнен последний профиль"
+        if (Test-Path -LiteralPath $lastFile) {
+            Assert-Equal 'deepseek' ((Get-Content -LiteralPath $lastFile -Raw).Trim()) "$Label — в последнем профиле указан deepseek"
+        }
+
+        $shim = Join-Path $bin 'claude-deepseek.cmd'
+        if (Test-Path -LiteralPath $shim) {
+            $shimText = Get-Content -LiteralPath $shim -Raw
+            Assert-True ($shimText -match 'settings\.deepseek\.json') "$Label — запускатель ссылается на свой конфиг"
+            Assert-True ($shimText -match 'cc-deepseek\.env') "$Label — запускатель читает свой файл ключа"
+
+            # Функционально: тот же механизм, что и в шиме — читаем .env
+            # через for /f и проверяем, что переменная попала в окружение.
+            $envFile = Join-Path $tmp '.claude\cc-deepseek.env'
+            $probe = Join-Path $bin 'probe.cmd'
+            $probeText = @"
+@echo off
+setlocal
+for /f "usebackq eol=# tokens=1,* delims==" %%K in ("$envFile") do set "%%K=%%*"
+echo TOKENISSET=%ANTHROPIC_AUTH_TOKEN%
+"@
+            Set-Content -LiteralPath $probe -Value $probeText -Encoding ascii
+            $shimOut = (& $probe 2>&1) -join ' '
+            Assert-True ($shimOut -match 'TOKENISSET=\S') "$Label — ключ из .env читается и попадает в окружение"
+        }
+
         # Ярлыки и панель — только когда установщик запущен из файла.
         # Через scriptblock панель берётся из сети, а тест должен быть офлайновым.
         if ($ExpectPanel) {
@@ -273,39 +307,6 @@ function Test-InstallerForm {
             Assert-True ([bool]$panelLink) "$Label — создан ярлык панели"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\server.ps1')) "$Label — развёрнута панель"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\open-panel.ps1')) "$Label — развёрнут запускатель панели"
-
-            # Запускатели .cmd: работают при любой политике выполнения
-            $bin = Join-Path $tmp '.claude\bin'
-            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-ai.cmd')) "$Label — создан запускатель claude-ai.cmd"
-            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-deepseek.cmd')) "$Label — создан запускатель claude-deepseek.cmd"
-            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-panel.cmd')) "$Label — создан запускатель claude-panel.cmd"
-
-            $lastFile = Join-Path $tmp '.claude\cc-last.txt'
-            Assert-True (Test-Path -LiteralPath $lastFile) "$Label — запомнен последний профиль"
-            if (Test-Path -LiteralPath $lastFile) {
-                Assert-Equal 'deepseek' ((Get-Content -LiteralPath $lastFile -Raw).Trim()) "$Label — в последнем профиле указан deepseek"
-            }
-
-            $shim = Join-Path $bin 'claude-deepseek.cmd'
-            if (Test-Path -LiteralPath $shim) {
-                $shimText = Get-Content -LiteralPath $shim -Raw
-                Assert-True ($shimText -match 'settings\.deepseek\.json') "$Label — запускатель ссылается на свой конфиг"
-                Assert-True ($shimText -match 'cc-deepseek\.env') "$Label — запускатель читает свой файл ключа"
-
-                # Функционально: тот же механизм, что и в шиме — читаем .env
-                # через for /f и проверяем, что переменная попала в окружение.
-                $envFile = Join-Path $tmp '.claude\cc-deepseek.env'
-                $probe = Join-Path $bin 'probe.cmd'
-                $probeText = @"
-@echo off
-setlocal
-for /f "usebackq eol=# tokens=1,* delims==" %%K in ("$envFile") do set "%%K=%%*"
-echo TOKENISSET=%ANTHROPIC_AUTH_TOKEN%
-"@
-                Set-Content -LiteralPath $probe -Value $probeText -Encoding ascii
-                $shimOut = (& $probe 2>&1) -join ' '
-                Assert-True ($shimOut -match 'TOKENISSET=\S') "$Label — ключ из .env читается и попадает в окружение"
-            }
         }
     } finally {
         $env:USERPROFILE = $savedProfile
@@ -395,15 +396,15 @@ Write-Host 'Документация' -ForegroundColor Cyan
 
 $readme = Get-Content (Join-Path $RepoRoot 'README.md') -Raw -Encoding UTF8
 
-# Алиас `ie` есть не во всех сборках PowerShell — в инструкциях должно быть
-# полное имя cmdlet-а, иначе команда падает на части машин.
-Assert-True ($readme -notmatch '\|\s*ie\b') 'в README не используется ненадёжный алиас ie'
-Assert-True ($readme -match 'Invoke-Expression') 'в README есть команда с Invoke-Expression'
+# Алиас `ie` есть не во всех сборках PowerShell — в инструкциях нельзя
+# предлагать его как команду (упоминать в объяснении «почему не надо» можно).
+$badPipe = '(?m)^\s*(irm|iwr)\s+\S+\s*\|\s*(ie|iex|Invoke-Expression)\s*$'
+Assert-True ($readme -notmatch $badPipe) 'в README нет команды, где скрипт скармливается в Invoke-Expression'
+Assert-True ($readme -match '\[scriptblock\]::Create') 'в README есть рабочая форма через scriptblock'
 Assert-True ($readme -notmatch 'OWNER/REPO') 'в README не осталось плейсхолдера OWNER/REPO'
 
 $scriptText = Get-Content -LiteralPath $Script -Raw
-Assert-True ($scriptText -match 'irm https://raw\.githubusercontent\.com/\S+ \| Invoke-Expression') `
-    'в примере install.ps1 используется полное имя Invoke-Expression'
+Assert-True ($scriptText -match '\[scriptblock\]::Create') 'в install.ps1 есть пример через scriptblock'
 Assert-True ($scriptText -notmatch 'OWNER/REPO') 'в install.ps1 не осталось плейсхолдера OWNER/REPO'
 
 # ---------------------------------------------------------------------------
