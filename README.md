@@ -33,11 +33,12 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 
 Then:
 
-1. **Answer four questions** — provider, model, context window, API key.
+1. **Answer three questions** — provider, model, API key.
    The key is typed hidden, so nothing shows on screen while you paste it.
    *The installer's prompts and messages are in Russian.*
-2. **Open a new PowerShell window** (or run `. $PROFILE`).
-3. **Run `claude-ai`.**
+2. **A new PowerShell window opens with Claude Code already running.**
+
+That is the whole flow — there is nothing else to type.
 
 <img src="assets/terminal.svg" alt="Terminal transcript of the installation" width="900">
 

@@ -53,6 +53,7 @@ param(
     [Nullable[bool]]$Use1MContext = $null,
 
     [switch]$NonInteractive,
+    [switch]$NoLaunch,         # не открывать новое окно с Claude Code
     [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
     [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
     [string]$Preset,           # готовая связка провайдер + модель
@@ -964,24 +965,21 @@ function Select-Use1M {
 
     if ($null -ne $Use1MContext) { return [bool]$Use1MContext }
 
-    # В режиме «только ключ» ничего не спрашиваем: берём дефолт пресета.
-    if ($AskKeyOnly) { return [bool]$Catalog.Default1M }
-
+    # Каталог провайдера знает реальное окно модели — решение принимаем сами.
     if ($null -ne $KnownContext -and $KnownContext -gt 0) {
         $use = ($KnownContext -ge 1000000)
-        Write-Note "Контекст модели по каталогу провайдера: $KnownContext токенов → [1m] $(if ($use) { 'включён' } else { 'выключен' })"
+        Write-Note "Провайдер указал окно модели: $KnownContext токенов."
         return $use
     }
 
+    # Для известных пресетов ответ и так известен — не мучаем вопросом.
+    if ($AskKeyOnly -or $Catalog.Name -ne 'Custom') { return [bool]$Catalog.Default1M }
     if ($NonInteractive) { return [bool]$Catalog.Default1M }
 
     Write-Host ''
-    Write-Note 'Суффикс [1m] включает контекстное окно 1M токенов.'
-    Write-Note 'Нужен, если это поддерживают модель и endpoint; при лимите 450000 — запас прочности.'
-    $hint = if ($Catalog.Default1M) { 'Y' } else { 'N' }
-    Write-Note "Дефолт для этого провайдера: $hint"
-
-    $answer = (Read-Host '  Использовать [1m]? (Y/n)').Trim().ToLower()
+    Write-Note 'Контекстное окно — сколько текста Claude Code держит в диалоге, прежде чем'
+    Write-Note 'сжать историю. У большинства моделей доступно 1 000 000 токенов.'
+    $answer = (Read-Host '  Включить окно 1 000 000 токенов? (Y/n)').Trim().ToLower()
     if (-not $answer) { return [bool]$Catalog.Default1M }
     return ($answer -notlike 'n*')
 }
@@ -1139,6 +1137,37 @@ function Test-ProviderKey {
 # Финальная инструкция
 # ---------------------------------------------------------------------------
 
+function Start-ClaudeWindow {
+    <# Открывает новое окно PowerShell, в котором сразу запускается Claude Code.
+       Новый процесс читает профиль при старте, поэтому команда там уже есть и
+       вручную ничего вводить не нужно. #>
+    param([Parameter(Mandatory)][string]$CommandName)
+
+    $shell = $null
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source
+    } else {
+        $shell = (Get-Command 'powershell' -ErrorAction SilentlyContinue).Source
+        if (-not $shell) {
+            $fallback = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            if (Test-Path -LiteralPath $fallback) { $shell = $fallback }
+        }
+    }
+    if (-not $shell) { $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source }
+    if (-not $shell) {
+        Write-Warn 'Не нашёл PowerShell, в котором можно открыть новое окно.'
+        return $false
+    }
+
+    try {
+        Start-Process -FilePath $shell -ArgumentList @('-NoExit', '-Command', $CommandName) | Out-Null
+        return $true
+    } catch {
+        Write-Warn "Не удалось открыть новое окно: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Show-FinalInstructions {
     param(
         [Parameter(Mandatory)]$Catalog,
@@ -1146,7 +1175,8 @@ function Show-FinalInstructions {
         [Parameter(Mandatory)][string]$SettingsPath,
         [Parameter(Mandatory)][string]$KeyPath,
         [Parameter(Mandatory)][string[]]$ProfilesUpdated,
-        [string]$KeyStatus = ''
+        [string]$KeyStatus = '',
+        [switch]$Launched
     )
 
     Write-Host ''
@@ -1162,16 +1192,25 @@ function Show-FinalInstructions {
     Write-Note "Ключ      : $KeyPath"
     if ($KeyStatus) { Write-Note "Проверка  : $KeyStatus" }
     Write-Host ''
-    Write-Host '  Запуск:' -ForegroundColor White
-    Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
-    Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
+    if ($Launched) {
+        Write-Host '  Открываю новое окно PowerShell — в нём уже запустится Claude Code.' -ForegroundColor Green
+    } else {
+        Write-Host '  Запуск:' -ForegroundColor White
+        Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
+        Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
+    }
     Write-Host ''
 
     if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
         Write-Host "  ✓ Команда добавлена в профили: $($ProfilesUpdated -join ', ')" -ForegroundColor Green
     }
-    Write-Host '  Сейчас в этом же окне выполни:  . $PROFILE' -ForegroundColor Yellow
-    Write-Host '  (или открой новое окно PowerShell) — и команда появится.' -ForegroundColor Gray
+    if (-not $Launched) {
+        Write-Host '  В этом окне выполни две строки:' -ForegroundColor Yellow
+        Write-Host '    . $PROFILE' -ForegroundColor Yellow
+        Write-Host ("    claude-{0}" -f $Catalog.Slug) -ForegroundColor Yellow
+    } else {
+        Write-Host '  Если окно не открылось — выполни: . $PROFILE, затем claude-ai' -ForegroundColor Gray
+    }
     Write-Host ''
     Write-Host '  Сменить ключ / модель / лимит контекста:' -ForegroundColor White
     Write-Note "  ключ     → правь $KeyPath"
@@ -1279,6 +1318,8 @@ function Invoke-Setup {
     $modelId = $model
     if ($use1m -and $modelId -notmatch '\[1m\]$') { $modelId = "$modelId[1m]" }
 
+    Write-Note "Контекстное окно: $ContextWindow токенов — столько текста помещается в диалог до сжатия истории."
+
     if ($null -ne $pick.Context -and $pick.Context -gt 0 -and $pick.Context -lt $ContextWindow) {
         Write-Warn "Окно модели ($($pick.Context)) меньше лимита автокомпакта ($ContextWindow)."
         Write-Note 'На длинных диалогах запросы начнут падать — снизь лимит через -ContextWindow.'
@@ -1352,8 +1393,14 @@ function Invoke-Setup {
         }
     }
 
+    # 11. Открываем новое окно, где сразу работает Claude Code.
+    $launched = $false
+    if (-not $NoLaunch -and -not $NonInteractive -and $keyStatus -ne 'ключ отклонён провайдером') {
+        $launched = Start-ClaudeWindow -CommandName ("claude-{0}" -f $catalog.Slug)
+    }
+
     Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
-                          -ProfilesUpdated $profiles -KeyStatus $keyStatus
+                          -ProfilesUpdated $profiles -KeyStatus $keyStatus -Launched:$launched
     return 0
 }
 

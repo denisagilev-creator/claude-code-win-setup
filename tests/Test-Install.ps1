@@ -279,6 +279,33 @@ $realProfileHashAfter = if (Test-Path -LiteralPath $realProfile) {
 } else { 'нет файла' }
 Assert-Equal $realProfileHashBefore $realProfileHashAfter 'настоящий профиль PowerShell не тронут'
 
+# Повторная установка поверх существующей: должна пройти и сохранить бэкапы.
+$repeatDir = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-repeat-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $repeatDir | Out-Null
+$savedProfile = $env:USERPROFILE
+$savedHome    = $env:HOME
+try {
+    $env:USERPROFILE = $repeatDir
+    $env:HOME        = $repeatDir
+
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $cmd = "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall -NoLaunch"
+    & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $cmd | Out-Null
+    $firstCode = $LASTEXITCODE
+
+    & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $cmd | Out-Null
+    $secondCode = $LASTEXITCODE
+
+    Assert-Equal 0 $firstCode 'первая установка проходит'
+    Assert-Equal 0 $secondCode 'повторная установка поверх существующей проходит'
+
+    $backups = @(Get-ChildItem -Path $repeatDir -Recurse -Filter '*.bak-*' -ErrorAction SilentlyContinue)
+    Assert-True ($backups.Count -ge 1) 'прежние версии файлов сохраняются как бэкапы'
+} finally {
+    $env:USERPROFILE = $savedProfile
+    $env:HOME        = $savedHome
+}
+
 # ---------------------------------------------------------------------------
 Write-Host 'Проверка скачанного установщика' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
@@ -346,9 +373,12 @@ Assert-Equal 'https://routerai.com/api' $script:Presets['routerai'].BaseUrl 'п�
 Assert-True ($script:Presets['deepseek'].BaseUrl -eq '') 'пресет deepseek берёт base URL из каталога'
 Assert-True ($script:Presets['custom'].Model -eq '') 'пресет custom оставляет модель на выбор пользователя'
 
-$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript')
+$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript', 'Start-ClaudeWindow')
 $missing = @($keyFunctions | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 Assert-Equal 0 $missing.Count ("все ключевые функции установщика на месте: " + ($keyFunctions -join ', '))
+
+Assert-True ($script:ProviderCatalog | Where-Object { $_.Name -eq 'DeepSeek' } | Select-Object -ExpandProperty Default1M) `
+    'для DeepSeek окно 1 000 000 токенов включается всегда, без вопроса'
 Assert-True ([bool](Get-Command Test-ProviderKey -ErrorAction SilentlyContinue)) 'есть проверка ключа реальным запросом'
 Assert-True ([bool](Get-Command Test-AnthropicEndpoint -ErrorAction SilentlyContinue)) 'есть проверка endpoint-а'
 Assert-True ([bool](Get-Command Get-ProviderModelCatalog -ErrorAction SilentlyContinue)) 'есть загрузка каталога моделей'
