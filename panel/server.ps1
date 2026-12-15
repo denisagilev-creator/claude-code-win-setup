@@ -30,6 +30,9 @@
 param(
     [int]$Port = 8765,
     [switch]$NoBrowser,
+    # Сколько минут простоя выдержать до выхода. 0 — не выходить.
+    # Нужно, чтобы панель не висела фоновым процессом после закрытия вкладки.
+    [int]$IdleMinutes = 0,
     # Внутренний: только загрузить функции (для тестов). Имя намеренно не
     # SkipMain — при подключении install.ps1 его параметры попадают в нашу
     # область и перетирают одноимённые.
@@ -491,6 +494,13 @@ function Invoke-PanelRequest {
         return
     }
 
+    # Выключить панель
+    if ($path -eq '/api/shutdown' -and $Request.Method -eq 'POST') {
+        $script:StopRequested = $true
+        Send-HttpResponse -Stream $Request.Stream -Body (ConvertTo-JsonBytes @{ stopped = $true })
+        return
+    }
+
     Send-HttpResponse -Stream $Request.Stream -Status 404 -Body (ConvertTo-JsonBytes 'Не найдено.')
 }
 
@@ -499,9 +509,10 @@ function Invoke-PanelRequest {
 # ---------------------------------------------------------------------------
 
 function Start-PanelServer {
-    param([int]$Port = 8765, [switch]$NoBrowser)
+    param([int]$Port = 8765, [switch]$NoBrowser, [int]$IdleMinutes = 0)
 
     $token = Get-PanelToken
+    $script:StopRequested = $false
 
     $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
     $listener.Start()
@@ -512,6 +523,9 @@ function Start-PanelServer {
     Write-Host '  Панель управления Claude Code' -ForegroundColor Green
     Write-Host "  $url" -ForegroundColor Cyan
     Write-Host ''
+    if ($IdleMinutes -gt 0) {
+        Write-Host "  Панель выключится сама через $IdleMinutes мин. без запросов." -ForegroundColor DarkGray
+    }
     Write-Host '  Закрой это окно или нажми Ctrl+C, чтобы остановить панель.' -ForegroundColor DarkGray
     Write-Host ''
 
@@ -519,7 +533,19 @@ function Start-PanelServer {
         try { Start-Process $url | Out-Null } catch { Write-Warn "Не удалось открыть браузер: $($_.Exception.Message)" }
     }
 
-    while ($true) {
+    $lastActivity = Get-Date
+
+    while (-not $script:StopRequested) {
+        # Ждём без блокировки, чтобы можно было отследить простой
+        if (-not $listener.Pending()) {
+            if ($IdleMinutes -gt 0 -and ((Get-Date) - $lastActivity).TotalMinutes -ge $IdleMinutes) {
+                Write-Host '  Панель закрыта по простою.'
+                break
+            }
+            Start-Sleep -Milliseconds 400
+            continue
+        }
+
         $client = $listener.AcceptTcpClient()
         try {
             $client.ReceiveTimeout = 15000
@@ -530,6 +556,7 @@ function Start-PanelServer {
             if ($request) {
                 $request | Add-Member -NotePropertyName Stream -NotePropertyValue $stream -Force
                 Invoke-PanelRequest -Request $request -Token $token
+                $lastActivity = Get-Date
             }
         } catch {
             # Ошибка одного запроса не должна ронять сервер, но её надо показать
@@ -539,8 +566,10 @@ function Start-PanelServer {
             try { $client.Close() } catch { }
         }
     }
+
+    try { $listener.Stop() } catch { }
 }
 
 if (-not $SkipServer) {
-    Start-PanelServer -Port $Port -NoBrowser:$NoBrowser
+    Start-PanelServer -Port $Port -NoBrowser:$NoBrowser -IdleMinutes $IdleMinutes
 }

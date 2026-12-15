@@ -41,6 +41,18 @@ Then:
 
 That is the whole flow — there is nothing else to type.
 
+### Every morning after that
+
+The installer puts two shortcuts on your desktop and in the Start menu:
+
+| Shortcut | What it does |
+|---|---|
+| **Claude Code** | opens a terminal with Claude Code already running on your last profile |
+| **Control panel** | opens the panel in the browser: profiles, models, keys, launch |
+
+Double-click **Claude Code** and you are working. Nothing starts on boot — no
+background processes sitting in memory all day.
+
 <img src="assets/terminal.svg" alt="Terminal transcript of the installation" width="900">
 
 The installer checks the endpoint, pulls the provider's model catalogue, matches the

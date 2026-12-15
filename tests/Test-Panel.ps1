@@ -58,6 +58,22 @@ function Get-FreePort {
     return $port
 }
 
+function Test-PanelListening {
+    param([int]$Port)
+
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne(800)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        try { $client.Close() } catch { }
+    }
+}
+
 function Invoke-Panel {
     param([string]$Url, [string]$Method = 'GET', [string]$Body = '', [string]$Token = '')
 
@@ -203,6 +219,17 @@ try {
         Assert-Equal 200 $deleted.Status 'профиль удаляется через API'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $sandbox ".claude\settings.$slug.json"))) 'файл настроек удалён'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $sandbox ".claude\cc-$slug.env"))) 'файл ключа удалён'
+
+        # --- выключение панели: никаких фоновых процессов после себя ------
+        $shutdown = Invoke-Panel -Url "http://127.0.0.1:$port/api/shutdown" -Method 'POST' -Token $token
+        Assert-Equal 200 $shutdown.Status 'панель выключается по кнопке'
+
+        $stopped = $false
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 250
+            if (-not (Test-PanelListening -Port $port)) { $stopped = $true; break }
+        }
+        Assert-True $stopped 'сервер действительно остановился (фоновых процессов не остаётся)'
     }
 } finally {
     if ($job) {

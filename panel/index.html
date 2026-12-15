@@ -126,6 +126,7 @@
       <button id="btnCheck">Проверить ключ</button>
       <button id="btnLaunch">Запустить Claude Code</button>
       <button class="danger" id="btnDelete">Удалить профиль</button>
+      <button class="danger" id="btnShutdown">Закрыть панель</button>
     </div>
 
     <div id="log"></div>
@@ -334,6 +335,15 @@ $('btnSave').addEventListener('click', save);
 $('btnCheck').addEventListener('click', checkKey);
 $('btnLaunch').addEventListener('click', launch);
 $('btnDelete').addEventListener('click', removeProfile);
+$('btnShutdown').addEventListener('click', async () => {
+  try {
+    await api('/api/shutdown', { method: 'POST' });
+    log('Панель закрыта. Сервер остановлен.', 'ok');
+    setTimeout(() => { document.body.innerHTML = '<div style="padding:40px;font:16px system-ui;color:#8b949e">Панель закрыта. Можно закрыть вкладку.</div>'; }, 600);
+  } catch (e) {
+    log(e.message, 'err');
+  }
+});
 
 refresh().then(() => { if (state.profiles.length) loadProfile(state.profiles[0]); else newProfile(); });
 </script>

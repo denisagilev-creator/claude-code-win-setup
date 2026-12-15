@@ -55,6 +55,8 @@ param(
     [switch]$NonInteractive,
     [switch]$NoLaunch,         # не открывать новое окно с Claude Code
     [switch]$NoPanel,          # не разворачивать панель управления
+    [switch]$NoShortcuts,      # не создавать ярлыки
+    [string[]]$ShortcutDirs,   # куда класть ярлыки (по умолчанию — рабочий стол и «Пуск»)
     [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
     [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
     [string]$Preset,           # готовая связка провайдер + модель
@@ -75,6 +77,9 @@ $script:ClaudeDir  = Join-Path $env:USERPROFILE '.claude'
 $script:ClaudeBin  = Join-Path $env:USERPROFILE '.local\bin'
 $script:InstallUri = 'https://claude.ai/install.ps1'
 $script:BootstrapUri = 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1'
+# Тот же репозиторий, откуда пришёл этот скрипт: нужен, когда установщик
+# запущен через `irm | ie` и рядом нет папки panel.
+$script:RepoRaw = 'https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main'
 
 # На кривых машинах переменные вида %LOCALAPPDATA% могут быть пустыми — тогда
 # Join-Path даёт относительный путь, и установщик начинает искать файлы в
@@ -1184,6 +1189,90 @@ function Wait-LaunchDecision {
     }
 }
 
+function New-Shortcut {
+    <# Создаёт .lnk. Только то, что уже лежит на диске — ничего не скачивает. #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Target,
+        [string]$Arguments = '',
+        [string]$WorkingDirectory = '',
+        [string]$Description = '',
+        [int]$WindowStyle = 1,
+        [string]$IconLocation = ''
+    )
+
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut($Path)
+        $link.TargetPath = $Target
+        if ($Arguments)        { $link.Arguments = $Arguments }
+        if ($WorkingDirectory) { $link.WorkingDirectory = $WorkingDirectory }
+        if ($Description)      { $link.Description = $Description }
+        $link.WindowStyle = $WindowStyle
+        if ($IconLocation)     { $link.IconLocation = $IconLocation }
+        $link.Save()
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+        return $true
+    } catch {
+        Write-Warn "Не удалось создать ярлык $(Split-Path -Leaf $Path) : $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Install-Shortcuts {
+    <# Ярлыки на рабочем столе и в меню «Пуск»: запустить Claude Code и открыть
+       панель управления. Автозапуска НЕТ — по клику, чтобы не держать фоновые
+       процессы. #>
+
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    # Не $home: это встроенная переменная PowerShell, ей нельзя присваивать.
+    $homeDir = $env:USERPROFILE
+
+    $icon = ''
+    $cli = $null
+    if (Get-Command Get-ClaudeCommand -ErrorAction SilentlyContinue) { $cli = Get-ClaudeCommand }
+    if ($cli) { $icon = "$cli,0" }
+
+    $desktop  = [Environment]::GetFolderPath('Desktop')
+    $programs = [Environment]::GetFolderPath('Programs')
+
+    # Куда кладём ярлыки. Пусто — рабочий стол и меню «Пуск».
+    $dirs = @()
+    if ($ShortcutDirs -and $ShortcutDirs.Count -gt 0) {
+        $dirs = $ShortcutDirs
+    } else {
+        if ($desktop)   { $dirs += $desktop }
+        if ($programs) { $dirs += $programs }
+    }
+
+    $claudeLinks = @()
+    $panelLinks  = @()
+    foreach ($dir in $dirs) {
+        if (-not $dir) { continue }
+        $claudeLinks += (Join-Path $dir 'Claude Code.lnk')
+        $panelLinks  += (Join-Path $dir 'Панель Claude Code.lnk')
+    }
+
+    foreach ($link in $claudeLinks) {
+        [void](New-Shortcut -Path $link -Target $psExe `
+            -Arguments '-NoExit -Command "claude-ai"' `
+            -WorkingDirectory $homeDir `
+            -Description 'Запустить Claude Code с последним установленным профилем' `
+            -WindowStyle 1 -IconLocation $icon)
+    }
+
+    $panelScript = Join-Path $script:ClaudeDir 'panel\open-panel.ps1'
+    foreach ($link in $panelLinks) {
+        [void](New-Shortcut -Path $link -Target $psExe `
+            -Arguments ("-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$panelScript`"") `
+            -WorkingDirectory $homeDir `
+            -Description 'Панель управления Claude Code: профили, модели, запуск' `
+            -WindowStyle 7 -IconLocation $icon)
+    }
+
+    return (@($claudeLinks) + @($panelLinks)).Count
+}
+
 function Install-Panel {
     <# Разворачивает локальную панель управления в ~/.claude/panel и возвращает
        блок с командой claude-panel для профиля PowerShell. #>
@@ -1194,14 +1283,27 @@ function Install-Panel {
         if (Test-Path -LiteralPath $candidate) { $source = $candidate }
     }
     if (-not $source) {
-        Write-Warn 'Панель управления: папка panel рядом с установщиком не найдена — пропускаю.'
-        return $null
+        # Запуск через `irm | ie`: своих файлов рядом нет — забираем панель
+        # из того же репозитория, откуда пришёл установщик. Только копируем,
+        # ничего не выполняем.
+        try {
+            $source = Join-Path $env:TEMP ('cc-panel-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Path $source -Force | Out-Null
+            foreach ($name in 'server.ps1', 'index.html', 'open-panel.ps1') {
+                Invoke-WebRequest -Uri "$($script:RepoRaw)/panel/$name" -UseBasicParsing -TimeoutSec 30 `
+                                  -OutFile (Join-Path $source $name)
+            }
+            Write-Note 'Панель загружена из репозитория (установщик запущен без файла рядом).'
+        } catch {
+            Write-Warn "Не удалось получить панель управления: $($_.Exception.Message)"
+            return $null
+        }
     }
 
     $target = Join-Path $script:ClaudeDir 'panel'
     if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
 
-    foreach ($name in 'server.ps1', 'index.html') {
+    foreach ($name in 'server.ps1', 'index.html', 'open-panel.ps1') {
         $src = Join-Path $source $name
         if (Test-Path -LiteralPath $src) {
             Copy-Item -LiteralPath $src -Destination (Join-Path $target $name) -Force
@@ -1216,7 +1318,7 @@ function Install-Panel {
 
     return @"
 # >>> claude-code-setup (managed) v1:panel >>>
-function claude-panel { & "`$HOME\.claude\panel\server.ps1" }
+function claude-panel { & "`$HOME\.claude\panel\open-panel.ps1" }
 # <<< claude-code-setup (managed) v1:panel <<<
 "@
 }
@@ -1255,6 +1357,12 @@ function Show-FinalInstructions {
 
     if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
         Write-Host "  ✓ Команда добавлена в профили: $($ProfilesUpdated -join ', ')" -ForegroundColor Green
+    }
+    if ($HasPanel) {
+        Write-Host ''
+        Write-Host '  Ярлыки на рабочем столе:' -ForegroundColor White
+        Write-Host '    Claude Code        — запустить сразу, с последним профилем' -ForegroundColor Cyan
+        Write-Host '    Панель Claude Code — профили, модели, проверка ключа, запуск' -ForegroundColor Cyan
     }
     Write-Host '  Позже — в любом новом окне PowerShell просто набери claude-ai.' -ForegroundColor Gray
     Write-Host ''
@@ -1407,6 +1515,12 @@ function Invoke-Setup {
                                     -SettingsFileName ([System.IO.Path]::GetFileName($settingsFile)) `
                                     -KeyFileName ([System.IO.Path]::GetFileName($keyFile)) `
                                     -ExtraBlocks $extraBlocks -ExtraSlugs $extraSlugs
+
+    # Ярлыки: запустить Claude Code и открыть панель. Без автозапуска.
+    if ($panelBlock -and -not $NoShortcuts) {
+        $made = Install-Shortcuts
+        if ($made -gt 0) { Write-Ok "Ярлыки созданы: $made (на рабочем столе и в меню «Пуск»)" }
+    }
 
     # 10. Проверка ключа реальным запросом
     $keyStatus = ''

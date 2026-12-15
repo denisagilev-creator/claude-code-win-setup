@@ -30,10 +30,10 @@ function Assert-True {
     param([bool]$Condition, [string]$Message)
     if ($Condition) {
         $script:Passed++
-        Write-Host "  ✓ $Message" -ForegroundColor Green
+        Write-Host "  [ok] $Message" -ForegroundColor Green
     } else {
         $script:Failed++
-        Write-Host "  ✗ $Message" -ForegroundColor Red
+        Write-Host "  [FAIL] $Message" -ForegroundColor Red
     }
 }
 
@@ -41,10 +41,10 @@ function Assert-Equal {
     param($Expected, $Actual, [string]$Message)
     if ($Expected -eq $Actual) {
         $script:Passed++
-        Write-Host "  ✓ $Message" -ForegroundColor Green
+        Write-Host "  [ok] $Message" -ForegroundColor Green
     } else {
         $script:Failed++
-        Write-Host "  ✗ $Message" -ForegroundColor Red
+        Write-Host "  [FAIL] $Message" -ForegroundColor Red
         Write-Host ("      ожидалось: {0}" -f $Expected) -ForegroundColor DarkGray
         Write-Host ("      получено : {0}" -f $Actual) -ForegroundColor DarkGray
     }
@@ -228,11 +228,14 @@ $realProfileHashBefore = if (Test-Path -LiteralPath $realProfile) {
 function Test-InstallerForm {
     param(
         [Parameter(Mandatory)][string]$Label,
-        [Parameter(Mandatory)][string]$Command
+        [Parameter(Mandatory)][string]$Command,
+        [switch]$ExpectPanel
     )
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-form-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $tmp | Out-Null
+    $linkDir = Join-Path $tmp 'links'
+    New-Item -ItemType Directory -Path $linkDir | Out-Null
 
     $savedProfile = $env:USERPROFILE
     $savedHome    = $env:HOME
@@ -241,6 +244,8 @@ function Test-InstallerForm {
         $env:HOME        = $tmp
 
         $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        # Ярлыки кладём в песочницу, а не на настоящий рабочий стол.
+        $Command = $Command -replace '-SkipClaudeInstall', "-SkipClaudeInstall -ShortcutDirs '$linkDir'"
         $output = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $Command 2>&1
         $code = $LASTEXITCODE
 
@@ -256,6 +261,15 @@ function Test-InstallerForm {
             Assert-Equal 'https://api.deepseek.com/anthropic' $cfg.env.ANTHROPIC_BASE_URL "$Label — верный base URL"
             Assert-Equal '450000' $cfg.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW "$Label — верный лимит контекста"
         }
+
+        # Ярлыки и панель — только когда установщик запущен из файла.
+        # Через scriptblock панель берётся из сети, а тест должен быть офлайновым.
+        if ($ExpectPanel) {
+            Assert-True (Test-Path -LiteralPath (Join-Path $linkDir 'Claude Code.lnk')) "$Label — создан ярлык запуска Claude Code"
+            Assert-True (Test-Path -LiteralPath (Join-Path $linkDir 'Панель Claude Code.lnk')) "$Label — создан ярлык панели"
+            Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\server.ps1')) "$Label — развёрнута панель"
+            Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\open-panel.ps1')) "$Label — развёрнут запускатель панели"
+        }
     } finally {
         $env:USERPROFILE = $savedProfile
         $env:HOME        = $savedHome
@@ -265,7 +279,7 @@ function Test-InstallerForm {
 $keyStub = 'СИНТЕТИЧЕСКИЙ_ПЛЕЙСХОЛДЕР_НЕ_ЖИВОЙ_КЛЮЧ'
 $scriptPath = $Script.Replace("'", "''")
 
-Test-InstallerForm -Label 'Запуск из файла' -Command (
+Test-InstallerForm -Label 'Запуск из файла' -ExpectPanel -Command (
     "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall")
 
 Test-InstallerForm -Label 'Запуск через scriptblock' -Command (
@@ -289,7 +303,7 @@ try {
     $env:HOME        = $repeatDir
 
     $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $cmd = "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall -NoLaunch"
+    $cmd = "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall -NoLaunch -NoShortcuts"
     & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $cmd | Out-Null
     $firstCode = $LASTEXITCODE
 
