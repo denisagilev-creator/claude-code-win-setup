@@ -290,6 +290,12 @@ $stderrRes = Invoke-Native -Exe (Join-Path $env:SystemRoot 'System32\cmd.exe') `
 Assert-Equal 0 $stderrRes.ExitCode 'вывод в stderr не прерывает скрипт'
 Assert-True ($stderrRes.Output.Count -ge 1) 'вывод stderr захватывается, а не теряется'
 
+# Ответ провайдера может содержать эхо ключа — перед показом маскируется.
+$sample = 'Invalid Authorization header value: sk-abcdefghijklmnop12345'
+$masked = Protect-Diagnostic -Text $sample
+Assert-True ($masked -notmatch 'abcdefghijklmnop12345') 'ключ в тексте ответа провайдера маскируется'
+Assert-True ($masked -match 'sk-abc') 'начало ключа остаётся для понятности'
+
 # На живой машине установщик однажды получил HTML-страницу вместо скрипта
 # и выполнил её как PowerShell. Проверка обязана отвергать такой ответ.
 

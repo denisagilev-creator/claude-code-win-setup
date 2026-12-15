@@ -528,6 +528,22 @@ function Refresh-Path {
     $env:Path = ($parts -join ';')
 }
 
+function Protect-Diagnostic {
+    <# Готовит текст ответа провайдера к показу: маскирует всё, что похоже
+       на ключ, и обрезает длинные строки. Некоторые провайдеры echoes ключ
+       в тексте ошибки — показывать его нельзя. #>
+    param([string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $Text }
+
+    $masked = [regex]::Replace($Text, '(sk-[A-Za-z0-9._\-]{3})[A-Za-z0-9._\-]{3,}', '$1…')
+    $masked = [regex]::Replace($masked, '(?i)(bearer\s+\S+|x-api-key[''":= ]+\S+)', '<скрыто>')
+    $masked = [regex]::Replace($masked, '(?i)(api[-_]?key[''":= ]+)\S+', '$1<скрыто>')
+
+    if ($masked.Length -gt 240) { $masked = $masked.Substring(0, 240) + '…' }
+    return $masked
+}
+
 function Invoke-Native {
     <# Запускает нативную команду. Вывод в stderr не прерывает скрипт:
        npm и winget пишут туда предупреждения, а при ErrorActionPreference='Stop'
@@ -1147,14 +1163,15 @@ function Show-FinalInstructions {
     if ($KeyStatus) { Write-Note "Проверка  : $KeyStatus" }
     Write-Host ''
     Write-Host '  Запуск:' -ForegroundColor White
-    Write-Host "    claude-ai              # последний установленный профиль" -ForegroundColor Cyan
-    Write-Host "    claude-$($Catalog.Slug.PadRight(16)) # конкретный профиль" -ForegroundColor Cyan
+    Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
+    Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
     Write-Host ''
 
     if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
         Write-Host "  ✓ Команда добавлена в профили: $($ProfilesUpdated -join ', ')" -ForegroundColor Green
     }
-    Write-Host '  Перезапусти окно PowerShell (или выполни . $PROFILE), чтобы команда появилась.' -ForegroundColor Gray
+    Write-Host '  Сейчас в этом же окне выполни:  . $PROFILE' -ForegroundColor Yellow
+    Write-Host '  (или открой новое окно PowerShell) — и команда появится.' -ForegroundColor Gray
     Write-Host ''
     Write-Host '  Сменить ключ / модель / лимит контекста:' -ForegroundColor White
     Write-Note "  ключ     → правь $KeyPath"
@@ -1325,7 +1342,11 @@ function Invoke-Setup {
             }
 
             $keyStatus = 'не удалось подтвердить автоматически'
-            Write-Warn "Не удалось подтвердить ключ автоматически: $($result.Output)"
+            Write-Warn 'Не удалось подтвердить ключ автоматически.'
+            if ($result.Raw) {
+                ($result.Raw -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 6) |
+                    ForEach-Object { Write-Note ("  " + (Protect-Diagnostic -Text $_)) }
+            }
             Write-Note 'Это не значит, что ключ плохой — возможно, Claude Code ещё не прошёл первичную настройку.'
             break
         }
