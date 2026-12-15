@@ -266,7 +266,11 @@ function Test-InstallerForm {
         # Через scriptblock панель берётся из сети, а тест должен быть офлайновым.
         if ($ExpectPanel) {
             Assert-True (Test-Path -LiteralPath (Join-Path $linkDir 'Claude Code.lnk')) "$Label — создан ярлык запуска Claude Code"
-            Assert-True (Test-Path -LiteralPath (Join-Path $linkDir 'Панель Claude Code.lnk')) "$Label — создан ярлык панели"
+            # Имя ярлыка панели может быть латинским: на Windows с английской
+            # локалью COM не создаёт .lnk с нелатинским именем.
+            $panelLink = @((Join-Path $linkDir 'Панель Claude Code.lnk'), (Join-Path $linkDir 'Claude Code Panel.lnk')) |
+                          Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            Assert-True ([bool]$panelLink) "$Label — создан ярлык панели"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\server.ps1')) "$Label — развёрнута панель"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\open-panel.ps1')) "$Label — развёрнут запускатель панели"
 

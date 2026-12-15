@@ -1309,12 +1309,17 @@ function Install-Shortcuts {
         if ($programs) { $dirs += $programs }
     }
 
+    # Имена ярлыков: сначала русские, но на Windows с английской локалью
+    # COM не может создать .lnk с нелатинским именем — тогда латинское.
+    $panelNames = @('Панель Claude Code.lnk', 'Claude Code Panel.lnk')
+    $claudeNames = @('Claude Code.lnk')
+
     $claudeLinks = @()
     $panelLinks  = @()
     foreach ($dir in $dirs) {
         if (-not $dir) { continue }
-        $claudeLinks += (Join-Path $dir 'Claude Code.lnk')
-        $panelLinks  += (Join-Path $dir 'Панель Claude Code.lnk')
+        foreach ($n in $claudeNames) { $claudeLinks += (Join-Path $dir $n) }
+        foreach ($n in $panelNames)  { $panelLinks  += (Join-Path $dir $n) }
     }
 
     # Ярлык запускает .cmd-запускатель, а не функцию в профиле: при политике
@@ -1328,11 +1333,21 @@ function Install-Shortcuts {
     }
 
     $panelTarget = Join-Path $binDir 'claude-panel.cmd'
-    foreach ($link in $panelLinks) {
-        [void](New-Shortcut -Path $link -Target $panelTarget `
-            -WorkingDirectory $homeDir `
-            -Description 'Панель управления Claude Code: профили, модели, запуск' `
-            -WindowStyle 7 -IconLocation $icon)
+    foreach ($dir in $dirs) {
+        if (-not $dir) { continue }
+        $made = $false
+        foreach ($n in $panelNames) {
+            $link = Join-Path $dir $n
+            if (New-Shortcut -Path $link -Target $panelTarget `
+                -WorkingDirectory $homeDir `
+                -Description 'Панель управления Claude Code: профили, модели, запуск' `
+                -WindowStyle 7 -IconLocation $icon) {
+                $panelLinks += $link
+                $made = $true
+                break
+            }
+        }
+        if (-not $made) { Write-Warn "Не удалось создать ярлык панели в $dir" }
     }
 
     return (@($claudeLinks) + @($panelLinks)).Count
