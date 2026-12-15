@@ -269,6 +269,39 @@ function Test-InstallerForm {
             Assert-True (Test-Path -LiteralPath (Join-Path $linkDir 'Панель Claude Code.lnk')) "$Label — создан ярлык панели"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\server.ps1')) "$Label — развёрнута панель"
             Assert-True (Test-Path -LiteralPath (Join-Path $tmp '.claude\panel\open-panel.ps1')) "$Label — развёрнут запускатель панели"
+
+            # Запускатели .cmd: работают при любой политике выполнения
+            $bin = Join-Path $tmp '.claude\bin'
+            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-ai.cmd')) "$Label — создан запускатель claude-ai.cmd"
+            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-deepseek.cmd')) "$Label — создан запускатель claude-deepseek.cmd"
+            Assert-True (Test-Path -LiteralPath (Join-Path $bin 'claude-panel.cmd')) "$Label — создан запускатель claude-panel.cmd"
+
+            $lastFile = Join-Path $tmp '.claude\cc-last.txt'
+            Assert-True (Test-Path -LiteralPath $lastFile) "$Label — запомнен последний профиль"
+            if (Test-Path -LiteralPath $lastFile) {
+                Assert-Equal 'deepseek' ((Get-Content -LiteralPath $lastFile -Raw).Trim()) "$Label — в последнем профиле указан deepseek"
+            }
+
+            $shim = Join-Path $bin 'claude-deepseek.cmd'
+            if (Test-Path -LiteralPath $shim) {
+                $shimText = Get-Content -LiteralPath $shim -Raw
+                Assert-True ($shimText -match 'settings\.deepseek\.json') "$Label — запускатель ссылается на свой конфиг"
+                Assert-True ($shimText -match 'cc-deepseek\.env') "$Label — запускатель читает свой файл ключа"
+
+                # Функционально: тот же механизм, что и в шиме — читаем .env
+                # через for /f и проверяем, что переменная попала в окружение.
+                $envFile = Join-Path $tmp '.claude\cc-deepseek.env'
+                $probe = Join-Path $bin 'probe.cmd'
+                $probeText = @"
+@echo off
+setlocal
+for /f "usebackq eol=# tokens=1,* delims==" %%K in ("$envFile") do set "%%K=%%*"
+echo TOKENISSET=%ANTHROPIC_AUTH_TOKEN%
+"@
+                Set-Content -LiteralPath $probe -Value $probeText -Encoding ascii
+                $shimOut = (& $probe 2>&1) -join ' '
+                Assert-True ($shimOut -match 'TOKENISSET=\S') "$Label — ключ из .env читается и попадает в окружение"
+            }
         }
     } finally {
         $env:USERPROFILE = $savedProfile
@@ -387,7 +420,7 @@ Assert-Equal 'https://routerai.com/api' $script:Presets['routerai'].BaseUrl 'п�
 Assert-True ($script:Presets['deepseek'].BaseUrl -eq '') 'пресет deepseek берёт base URL из каталога'
 Assert-True ($script:Presets['custom'].Model -eq '') 'пресет custom оставляет модель на выбор пользователя'
 
-$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript', 'Wait-LaunchDecision')
+$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript', 'Wait-LaunchDecision', 'Test-ProfileWillLoad', 'New-LauncherShims')
 $missing = @($keyFunctions | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 Assert-Equal 0 $missing.Count ("все ключевые функции установщика на месте: " + ($keyFunctions -join ', '))
 

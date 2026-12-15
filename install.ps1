@@ -56,6 +56,7 @@ param(
     [switch]$NoLaunch,         # не открывать новое окно с Claude Code
     [switch]$NoPanel,          # не разворачивать панель управления
     [switch]$NoShortcuts,      # не создавать ярлыки
+    [switch]$NoShims,          # не создавать запускатели .cmd
     [string[]]$ShortcutDirs,   # куда класть ярлыки (по умолчанию — рабочий стол и «Пуск»)
     [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
     [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
@@ -208,13 +209,14 @@ function Set-FileContent {
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$Content,
-        [ValidateSet('utf8', 'utf8bom', 'utf16le')][string]$Encoding = 'utf8'
+        [ValidateSet('utf8', 'utf8bom', 'utf16le', 'ascii')][string]$Encoding = 'utf8'
     )
 
     switch ($Encoding) {
         'utf8'    { $enc = New-Object System.Text.UTF8Encoding($false) }
         'utf8bom' { $enc = New-Object System.Text.UTF8Encoding($true) }
         'utf16le' { $enc = New-Object System.Text.UnicodeEncoding($false, $true) }
+        'ascii'   { $enc = [System.Text.Encoding]::ASCII }
     }
 
     $dir = Split-Path -Parent $Path
@@ -1189,6 +1191,67 @@ function Wait-LaunchDecision {
     }
 }
 
+function Test-ProfileWillLoad {
+    <# При политике Restricted профиль PowerShell не выполняется — значит,
+       функции claude-* в нём не появятся. #>
+    $policy = 'Unknown'
+    try { $policy = [string](Get-ExecutionPolicy -Scope CurrentUser -ErrorAction SilentlyContinue) } catch { }
+    if ($policy -eq 'Restricted') { return $false }
+    return $true
+}
+
+function New-LauncherShims {
+    <# Запускатели .cmd в ~/.claude/bin. Работают при ЛЮБОЙ политике выполнения
+       (политика относится только к .ps1), поэтому не зависят от профиля. #>
+    param([Parameter(Mandatory)][string]$Slug)
+
+    $binDir = Join-Path $script:ClaudeDir 'bin'
+    if (-not (Test-Path -LiteralPath $binDir)) { New-Item -ItemType Directory -Path $binDir -Force | Out-Null }
+
+    $cfgDir = $script:ClaudeDir
+
+    $cli = ''
+    if (Get-Command Get-ClaudeCommand -ErrorAction SilentlyContinue) { $cli = Get-ClaudeCommand }
+    if (-not $cli) { $cli = 'claude' }
+
+    $profileShim = @"
+@echo off
+REM Claude Code with the $Slug profile. Works under any execution policy.
+setlocal
+set "CLAUDE=$cli"
+if not exist "%CLAUDE%" set "CLAUDE=claude"
+if exist "$cfgDir\cc-$Slug.env" for /f "usebackq eol=# tokens=1,* delims==" %%K in ("$cfgDir\cc-$Slug.env") do set "%%K=%%*"
+"%CLAUDE%" --settings "$cfgDir\settings.$Slug.json" %*
+"@
+    Set-FileContent -Path (Join-Path $binDir "claude-$Slug.cmd") -Content $profileShim -Encoding 'ascii'
+
+    $lastShim = @"
+@echo off
+REM Claude Code with the most recently installed profile.
+setlocal
+set "SLUG="
+if exist "$cfgDir\cc-last.txt" set /p SLUG=<"$cfgDir\cc-last.txt"
+if not defined SLUG (
+  echo No profile found - run install.ps1 again.
+  exit /b 1
+)
+call "%~dp0claude-%%SLUG%%.cmd" %*
+"@
+    Set-FileContent -Path (Join-Path $binDir 'claude-ai.cmd') -Content $lastShim -Encoding 'ascii'
+
+    $panelShim = @"
+@echo off
+REM Claude Code control panel.
+start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$cfgDir\panel\open-panel.ps1"
+"@
+    Set-FileContent -Path (Join-Path $binDir 'claude-panel.cmd') -Content $panelShim -Encoding 'ascii'
+
+    Set-FileContent -Path (Join-Path $script:ClaudeDir 'cc-last.txt') -Content ($Slug + "`r`n") -Encoding 'ascii'
+
+    Ensure-PathEntry -Directory $binDir
+    Write-Ok "Запускатели .cmd: $binDir (работают при любой политике выполнения)"
+}
+
 function New-Shortcut {
     <# Создаёт .lnk. Только то, что уже лежит на диске — ничего не скачивает. #>
     param(
@@ -1227,6 +1290,7 @@ function Install-Shortcuts {
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     # Не $home: это встроенная переменная PowerShell, ей нельзя присваивать.
     $homeDir = $env:USERPROFILE
+    $binDir  = Join-Path $script:ClaudeDir 'bin'
 
     $icon = ''
     $cli = $null
@@ -1253,18 +1317,19 @@ function Install-Shortcuts {
         $panelLinks  += (Join-Path $dir 'Панель Claude Code.lnk')
     }
 
+    # Ярлык запускает .cmd-запускатель, а не функцию в профиле: при политике
+    # Restricted профиль не грузится, а .cmd работает всегда.
+    $claudeTarget = Join-Path $binDir 'claude-ai.cmd'
     foreach ($link in $claudeLinks) {
-        [void](New-Shortcut -Path $link -Target $psExe `
-            -Arguments '-NoExit -Command "claude-ai"' `
+        [void](New-Shortcut -Path $link -Target $claudeTarget `
             -WorkingDirectory $homeDir `
             -Description 'Запустить Claude Code с последним установленным профилем' `
             -WindowStyle 1 -IconLocation $icon)
     }
 
-    $panelScript = Join-Path $script:ClaudeDir 'panel\open-panel.ps1'
+    $panelTarget = Join-Path $binDir 'claude-panel.cmd'
     foreach ($link in $panelLinks) {
-        [void](New-Shortcut -Path $link -Target $psExe `
-            -Arguments ("-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$panelScript`"") `
+        [void](New-Shortcut -Path $link -Target $panelTarget `
             -WorkingDirectory $homeDir `
             -Description 'Панель управления Claude Code: профили, модели, запуск' `
             -WindowStyle 7 -IconLocation $icon)
@@ -1421,6 +1486,25 @@ function Invoke-Setup {
         New-Item -ItemType Directory -Path $script:ClaudeDir -Force | Out-Null
     }
 
+    # 1a. Политика выполнения скриптов. При Restricted профиль PowerShell не
+    #     выполняется — значит, функции claude-* в нём не появятся.
+    if (-not (Test-ProfileWillLoad)) {
+        Write-Warn 'Политика выполнения PowerShell запрещает скрипты для твоей учётной записи.'
+        Write-Note 'Из-за этого профиль не загрузится и команды claude-* в нём не появятся.'
+        Write-Note 'Запускатели .cmd (claude-ai.cmd) работают в любом случае.'
+        if (-not $NonInteractive) {
+            $answer = (Read-Host '  Разрешить локальные скрипты (RemoteSigned) для твоей учётной записи? (y/N)').Trim().ToLower()
+            if ($answer -like 'y*') {
+                try {
+                    Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force | Out-Null
+                    Write-Ok 'Политика для твоей учётной записи: RemoteSigned.'
+                } catch {
+                    Write-Warn "Не удалось изменить политику: $($_.Exception.Message)"
+                }
+            }
+        }
+    }
+
     # 2. Claude Code
     $claude = Get-ClaudeCommand
     if ($claude) {
@@ -1506,6 +1590,9 @@ function Invoke-Setup {
     # 9. Команда запуска
     $panelBlock = $null
     if (-not $NoPanel) { $panelBlock = Install-Panel }
+
+    # Запускатели .cmd — работают даже при Restricted, когда профиль не грузится.
+    if (-not $NoShims) { New-LauncherShims -Slug $catalog.Slug }
 
     $extraBlocks = @()
     $extraSlugs  = @()
