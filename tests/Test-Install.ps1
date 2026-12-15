@@ -373,7 +373,7 @@ Assert-Equal 'https://routerai.com/api' $script:Presets['routerai'].BaseUrl 'п�
 Assert-True ($script:Presets['deepseek'].BaseUrl -eq '') 'пресет deepseek берёт base URL из каталога'
 Assert-True ($script:Presets['custom'].Model -eq '') 'пресет custom оставляет модель на выбор пользователя'
 
-$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript', 'Start-ClaudeWindow')
+$keyFunctions = @('Invoke-Setup', 'Install-ClaudeCode', 'Refresh-Path', 'Ensure-PathEntry', 'Test-IsPowerShellScript', 'Wait-LaunchDecision')
 $missing = @($keyFunctions | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 Assert-Equal 0 $missing.Count ("все ключевые функции установщика на месте: " + ($keyFunctions -join ', '))
 

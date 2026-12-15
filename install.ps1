@@ -75,6 +75,13 @@ $script:ClaudeBin  = Join-Path $env:USERPROFILE '.local\bin'
 $script:InstallUri = 'https://claude.ai/install.ps1'
 $script:BootstrapUri = 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1'
 
+# На кривых машинах переменные вида %LOCALAPPDATA% могут быть пустыми — тогда
+# Join-Path даёт относительный путь, и установщик начинает искать файлы в
+# текущей папке. Подставляем осмысленные значения.
+$script:LocalAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+$script:RoamingAppData = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $env:USERPROFILE 'AppData\Roaming' }
+$script:ProgramFilesDir = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
+
 $script:ProviderCatalog = @(
     [pscustomobject]@{
         Name         = 'DeepSeek'
@@ -482,9 +489,9 @@ function Get-ClaudeCandidates {
        после winget — %LOCALAPPDATA%\Microsoft\WinGet\Links. #>
     return @(
         (Join-Path $script:ClaudeBin 'claude.exe'),
-        (Join-Path $env:APPDATA 'npm\claude.cmd'),
-        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\claude.exe'),
-        (Join-Path $env:ProgramFiles 'ClaudeCode\claude.exe')
+        (Join-Path $script:RoamingAppData 'npm\claude.cmd'),
+        (Join-Path $script:LocalAppData 'Microsoft\WinGet\Links\claude.exe'),
+        (Join-Path $script:ProgramFilesDir 'ClaudeCode\claude.exe')
     )
 }
 
@@ -497,7 +504,7 @@ function Get-ClaudeCommand {
         if ($c -and (Test-Path -LiteralPath $c)) { return $c }
     }
 
-    $wingetRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    $wingetRoot = Join-Path $script:LocalAppData 'Microsoft\WinGet\Packages'
     if (Test-Path -LiteralPath $wingetRoot) {
         $hit = Get-ChildItem -LiteralPath $wingetRoot -Recurse -Depth 3 -Filter 'claude.exe' -ErrorAction SilentlyContinue |
                Select-Object -First 1
@@ -632,7 +639,7 @@ function Install-ClaudeCodeViaNpm {
     }
 
     Refresh-Path
-    Ensure-PathEntry -Directory (Join-Path $env:APPDATA 'npm')
+    Ensure-PathEntry -Directory (Join-Path $script:RoamingAppData 'npm')
     return $true
 }
 
@@ -1148,34 +1155,23 @@ function Test-ProviderKey {
 # Финальная инструкция
 # ---------------------------------------------------------------------------
 
-function Start-ClaudeWindow {
-    <# Открывает новое окно PowerShell, в котором сразу запускается Claude Code.
-       Новый процесс читает профиль при старте, поэтому команда там уже есть и
-       вручную ничего вводить не нужно. #>
-    param([Parameter(Mandatory)][string]$CommandName)
-
-    $shell = $null
-    if ($PSVersionTable.PSEdition -eq 'Core') {
-        $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source
-    } else {
-        $shell = (Get-Command 'powershell' -ErrorAction SilentlyContinue).Source
-        if (-not $shell) {
-            $fallback = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            if (Test-Path -LiteralPath $fallback) { $shell = $fallback }
-        }
-    }
-    if (-not $shell) { $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source }
-    if (-not $shell) {
-        Write-Warn 'Не нашёл PowerShell, в котором можно открыть новое окно.'
-        return $false
-    }
+function Wait-LaunchDecision {
+    <# Ждём, пока человек прочитает итоговую информацию: Enter — запустить
+       Claude Code в этом же окне, Esc — выйти без запуска. Если консоль не
+       умеет перехватывать клавиши (перенаправленный ввод) — спрашиваем текстом. #>
+    Write-Host '  Нажми Enter, чтобы запустить Claude Code с этими настройками.' -ForegroundColor Green
+    Write-Host '  Esc — выйти без запуска.' -ForegroundColor DarkGray
 
     try {
-        Start-Process -FilePath $shell -ArgumentList @('-NoExit', '-Command', $CommandName) | Out-Null
-        return $true
+        while ($true) {
+            $key = [Console]::ReadKey($true)
+            if ($key.Key -eq 'Enter') { return 'launch' }
+            if ($key.Key -eq 'Escape') { return 'exit' }
+        }
     } catch {
-        Write-Warn "Не удалось открыть новое окно: $($_.Exception.Message)"
-        return $false
+        $answer = (Read-Host '  Enter — запустить, n — выйти').Trim().ToLower()
+        if ($answer -eq 'n') { return 'exit' }
+        return 'launch'
     }
 }
 
@@ -1186,8 +1182,7 @@ function Show-FinalInstructions {
         [Parameter(Mandatory)][string]$SettingsPath,
         [Parameter(Mandatory)][string]$KeyPath,
         [Parameter(Mandatory)][string[]]$ProfilesUpdated,
-        [string]$KeyStatus = '',
-        [switch]$Launched
+        [string]$KeyStatus = ''
     )
 
     Write-Host ''
@@ -1203,25 +1198,15 @@ function Show-FinalInstructions {
     Write-Note "Ключ      : $KeyPath"
     if ($KeyStatus) { Write-Note "Проверка  : $KeyStatus" }
     Write-Host ''
-    if ($Launched) {
-        Write-Host '  Открываю новое окно PowerShell — в нём уже запустится Claude Code.' -ForegroundColor Green
-    } else {
-        Write-Host '  Запуск:' -ForegroundColor White
-        Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
-        Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
-    }
+    Write-Host '  Запуск:' -ForegroundColor White
+    Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
+    Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
     Write-Host ''
 
     if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
         Write-Host "  ✓ Команда добавлена в профили: $($ProfilesUpdated -join ', ')" -ForegroundColor Green
     }
-    if (-not $Launched) {
-        Write-Host '  В этом окне выполни две строки:' -ForegroundColor Yellow
-        Write-Host '    . $PROFILE' -ForegroundColor Yellow
-        Write-Host ("    claude-{0}" -f $Catalog.Slug) -ForegroundColor Yellow
-    } else {
-        Write-Host '  Если окно не открылось — выполни: . $PROFILE, затем claude-ai' -ForegroundColor Gray
-    }
+    Write-Host '  Позже — в любом новом окне PowerShell просто набери claude-ai.' -ForegroundColor Gray
     Write-Host ''
     Write-Host '  Сменить ключ / модель / лимит контекста:' -ForegroundColor White
     Write-Note "  ключ     → правь $KeyPath"
@@ -1410,14 +1395,25 @@ function Invoke-Setup {
         }
     }
 
-    # 11. Открываем новое окно, где сразу работает Claude Code.
-    $launched = $false
-    if (-not $NoLaunch -and -not $NonInteractive -and $keyStatus -ne 'ключ отклонён провайдером') {
-        $launched = Start-ClaudeWindow -CommandName ("claude-{0}" -f $catalog.Slug)
-    }
-
+    # 11. Итоговая информация и пауза: человек читает, потом решает — запускать
+    #     Claude Code сейчас или выйти.
     Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
-                          -ProfilesUpdated $profiles -KeyStatus $keyStatus -Launched:$launched
+                          -ProfilesUpdated $profiles -KeyStatus $keyStatus
+
+    if ($NoLaunch -or $NonInteractive) { return 0 }
+
+    Write-Host ''
+    $decision = Wait-LaunchDecision
+
+    if ($decision -eq 'launch') {
+        Write-Host ''
+        Write-Step 'Запускаю Claude Code…'
+        Import-KeyFile -Path $keyFile
+        & $claude --settings $settingsFile
+    } else {
+        Write-Host ''
+        Write-Note 'Не запускаю Claude Code. Позже — командой claude-ai в новом окне PowerShell.'
+    }
     return 0
 }
 

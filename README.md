@@ -36,7 +36,8 @@ Then:
 1. **Answer three questions** — provider, model, API key.
    The key is typed hidden, so nothing shows on screen while you paste it.
    *The installer's prompts and messages are in Russian.*
-2. **A new PowerShell window opens with Claude Code already running.**
+2. **Read the summary** — where the config and the key live, how to change them.
+3. **Press Enter** to start Claude Code right here, or Esc to leave it for later.
 
 That is the whole flow — there is nothing else to type.
 

@@ -12,6 +12,9 @@ presets/
 install.ps1.bak-*
 *.bak-*
 .vs/
+
+# Кэш анализа модулей PowerShell (появляется, если у окружения пустой LOCALAPPDATA)
+Microsoft/
 .vscode/
 .idea/
 Thumbs.db
