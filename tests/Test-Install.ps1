@@ -379,6 +379,31 @@ Assert-Equal 0 $missing.Count ("все ключевые функции уста�
 
 Assert-True ($script:ProviderCatalog | Where-Object { $_.Name -eq 'DeepSeek' } | Select-Object -ExpandProperty Default1M) `
     'для DeepSeek окно 1 000 000 токенов включается всегда, без вопроса'
+
+# Каталог с CLI обязан попасть в PATH — иначе новое окно не найдёт «claude».
+$fakeBin = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-bin-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $fakeBin | Out-Null
+$savedPath = $env:Path
+try {
+    Ensure-PathEntry -Directory $fakeBin -SessionOnly
+    Assert-True ([bool](($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $fakeBin.TrimEnd('\') })) `
+        'каталог с CLI добавляется в PATH текущего процесса (новое окно его наследует)'
+} finally {
+    $env:Path = $savedPath
+}
+
+# CLI, установленный через npm, лежит в %APPDATA%\npm — установщик обязан его находить.
+$savedAppData = $env:APPDATA
+try {
+    $env:APPDATA = $fakeBin
+    $candidates = Get-ClaudeCandidates
+    Assert-True (@($candidates | Where-Object { $_ -like '*\npm\claude.cmd' }).Count -eq 1) `
+        'шим npm (claude.cmd) есть среди мест, где установщик ищет CLI'
+    Assert-True (@($candidates | Where-Object { $_ -like '*\WinGet\Links\claude.exe' }).Count -eq 1) `
+        'каталог WinGet тоже проверяется'
+} finally {
+    $env:APPDATA = $savedAppData
+}
 Assert-True ([bool](Get-Command Test-ProviderKey -ErrorAction SilentlyContinue)) 'есть проверка ключа реальным запросом'
 Assert-True ([bool](Get-Command Test-AnthropicEndpoint -ErrorAction SilentlyContinue)) 'есть проверка endpoint-а'
 Assert-True ([bool](Get-Command Get-ProviderModelCatalog -ErrorAction SilentlyContinue)) 'есть загрузка каталога моделей'

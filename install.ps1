@@ -437,22 +437,28 @@ function Update-ShellProfiles {
 # ---------------------------------------------------------------------------
 
 function Ensure-PathEntry {
-    <# Добавляет каталог в пользовательский PATH и в PATH текущей сессии. #>
-    param([Parameter(Mandatory)][string]$Directory)
+    <# Добавляет каталог в пользовательский PATH и в PATH текущей сессии.
+       -SessionOnly — только в текущий процесс (для тестов). #>
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [switch]$SessionOnly
+    )
 
     if (-not $Directory) { return }
     if (-not (Test-Path -LiteralPath $Directory)) { return }
 
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ($null -eq $userPath) { $userPath = '' }
-    $parts = $userPath -split ';' | Where-Object { $_ -ne '' }
+    if (-not $SessionOnly) {
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($null -eq $userPath) { $userPath = '' }
+        $parts = $userPath -split ';' | Where-Object { $_ -ne '' }
 
-    if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $Directory.TrimEnd('\') })) {
-        try {
-            [Environment]::SetEnvironmentVariable('Path', (($parts + $Directory) -join ';'), 'User')
-            Write-Ok "Добавлено в пользовательский PATH: $Directory"
-        } catch {
-            Write-Warn "Не удалось изменить пользовательский PATH: $($_.Exception.Message)"
+        if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $Directory.TrimEnd('\') })) {
+            try {
+                [Environment]::SetEnvironmentVariable('Path', (($parts + $Directory) -join ';'), 'User')
+                Write-Ok "Добавлено в пользовательский PATH: $Directory"
+            } catch {
+                Write-Warn "Не удалось изменить пользовательский PATH: $($_.Exception.Message)"
+            }
         }
     }
 
@@ -471,18 +477,23 @@ function Ensure-BinOnPath {
 # Установка Claude Code
 # ---------------------------------------------------------------------------
 
-function Get-ClaudeCommand {
-    <# Ищет CLI: сначала в PATH, потом в известных местах установки. #>
-    $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-
-    $candidates = @(
+function Get-ClaudeCandidates {
+    <# Каталоги, где может лежать CLI. Важно: после npm это %APPDATA%\npm,
+       после winget — %LOCALAPPDATA%\Microsoft\WinGet\Links. #>
+    return @(
         (Join-Path $script:ClaudeBin 'claude.exe'),
         (Join-Path $env:APPDATA 'npm\claude.cmd'),
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\claude.exe'),
         (Join-Path $env:ProgramFiles 'ClaudeCode\claude.exe')
     )
-    foreach ($c in $candidates) {
+}
+
+function Get-ClaudeCommand {
+    <# Ищет CLI: сначала в PATH, потом в известных местах установки. #>
+    $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+
+    foreach ($c in (Get-ClaudeCandidates)) {
         if ($c -and (Test-Path -LiteralPath $c)) { return $c }
     }
 
@@ -1282,6 +1293,12 @@ function Invoke-Setup {
             $version = (& $claude --version 2>$null | Select-Object -First 1)
             Write-Ok "Готово: $version"
         }
+    }
+
+    # CLI должен лежать в каталоге, который есть в PATH: без этого новое окно
+    # не найдёт «claude» (актуально для установки через npm — шим в %APPDATA%\npm).
+    if ($claude) {
+        Ensure-PathEntry -Directory (Split-Path -Parent $claude)
     }
 
     # 3. Провайдер
