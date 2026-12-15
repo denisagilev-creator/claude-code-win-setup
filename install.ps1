@@ -54,6 +54,7 @@ param(
 
     [switch]$NonInteractive,
     [switch]$NoLaunch,         # не открывать новое окно с Claude Code
+    [switch]$NoPanel,          # не разворачивать панель управления
     [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
     [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
     [string]$Preset,           # готовая связка провайдер + модель
@@ -385,6 +386,31 @@ function Install-ProfileBlock {
     return $backup
 }
 
+function Get-TargetProfiles {
+    <# Все профили PowerShell, которые стоит править: текущая оболочка,
+       Windows PowerShell 5.1 и PowerShell 7 (если есть). #>
+    $targets = New-Object System.Collections.Generic.List[object]
+
+    try {
+        $current = Get-ShellProfilePath
+        if ($current) { $targets.Add(@{ Path = $current; Name = 'текущая оболочка' }) }
+    } catch { }
+
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $ps51) {
+        $p = Get-ProfilePathOfShell -Exe $ps51
+        if ($p) { $targets.Add(@{ Path = $p; Name = 'Windows PowerShell 5.1' }) }
+    }
+
+    $pwsh = Get-Command 'pwsh' -ErrorAction SilentlyContinue
+    if ($pwsh) {
+        $p = Get-ProfilePathOfShell -Exe $pwsh.Source
+        if ($p) { $targets.Add(@{ Path = $p; Name = 'PowerShell 7' }) }
+    }
+
+    return $targets
+}
+
 function Update-ShellProfiles {
     <# Обновляет профиль текущей оболочки + Windows PowerShell 5.1 + PowerShell 7.
        Профили других оболочек правятся из этого процесса: их путь узнаётся
@@ -392,47 +418,30 @@ function Update-ShellProfiles {
     param(
         [Parameter(Mandatory)][string]$Slug,
         [Parameter(Mandatory)][string]$SettingsFileName,
-        [Parameter(Mandatory)][string]$KeyFileName
+        [Parameter(Mandatory)][string]$KeyFileName,
+        [string[]]$ExtraBlocks = @(),
+        [string[]]$ExtraSlugs  = @()
     )
 
     $providerBlock = Get-ProviderBlock -Slug $Slug -SettingsFileName $SettingsFileName -KeyFileName $KeyFileName
     $aliasBlock    = Get-AliasBlock -TargetSlug $Slug
-    $combined      = $providerBlock.Trim() + "`r`n`r`n" + $aliasBlock.Trim()
-    $done          = @{}
-    $updated       = New-Object System.Collections.Generic.List[string]
 
-    # 1. Текущая оболочка
-    try {
-        $current = Get-ShellProfilePath
-        Install-ProfileBlock -ProfilePath $current -Slugs @($Slug, 'ai') -Block $combined | Out-Null
-        $done[$current.ToLower()] = $true
-        $updated.Add('текущая оболочка')
-    } catch {
-        Write-Warn "Не удалось обновить профиль текущей оболочки: $($_.Exception.Message)"
-    }
+    $parts = @($providerBlock.Trim(), $aliasBlock.Trim())
+    $parts += $ExtraBlocks
+    $combined = $parts -join "`r`n`r`n"
 
-    # 2. Другие оболочки
-    $targets = @()
-    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if (Test-Path -LiteralPath $ps51) { $targets += @{ Exe = $ps51; Name = 'Windows PowerShell 5.1' } }
+    $slugs = @($Slug, 'ai') + $ExtraSlugs
+    $done  = @{}
+    $updated = New-Object System.Collections.Generic.List[string]
 
-    $pwsh = Get-Command 'pwsh' -ErrorAction SilentlyContinue
-    if ($pwsh) { $targets += @{ Exe = $pwsh.Source; Name = 'PowerShell 7' } }
-
-    foreach ($t in $targets) {
-        $profilePath = Get-ProfilePathOfShell -Exe $t.Exe
-        if (-not $profilePath) {
-            Write-Warn "Не удалось определить профиль для $($t.Name)"
-            continue
-        }
-        if ($done.ContainsKey($profilePath.ToLower())) { continue }
-
+    foreach ($target in (Get-TargetProfiles)) {
+        if ($done.ContainsKey($target.Path.ToLower())) { continue }
         try {
-            Install-ProfileBlock -ProfilePath $profilePath -Slugs @($Slug, 'ai') -Block $combined | Out-Null
-            $done[$profilePath.ToLower()] = $true
-            $updated.Add($t.Name)
+            Install-ProfileBlock -ProfilePath $target.Path -Slugs $slugs -Block $combined | Out-Null
+            $done[$target.Path.ToLower()] = $true
+            $updated.Add($target.Name)
         } catch {
-            Write-Warn "Не удалось обновить профиль $($t.Name): $($_.Exception.Message)"
+            Write-Warn "Не удалось обновить профиль $($target.Name): $($_.Exception.Message)"
         }
     }
 
@@ -1175,6 +1184,43 @@ function Wait-LaunchDecision {
     }
 }
 
+function Install-Panel {
+    <# Разворачивает локальную панель управления в ~/.claude/panel и возвращает
+       блок с командой claude-panel для профиля PowerShell. #>
+
+    $source = $null
+    if ($PSScriptRoot) {
+        $candidate = Join-Path $PSScriptRoot 'panel'
+        if (Test-Path -LiteralPath $candidate) { $source = $candidate }
+    }
+    if (-not $source) {
+        Write-Warn 'Панель управления: папка panel рядом с установщиком не найдена — пропускаю.'
+        return $null
+    }
+
+    $target = Join-Path $script:ClaudeDir 'panel'
+    if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
+
+    foreach ($name in 'server.ps1', 'index.html') {
+        $src = Join-Path $source $name
+        if (Test-Path -LiteralPath $src) {
+            Copy-Item -LiteralPath $src -Destination (Join-Path $target $name) -Force
+        }
+    }
+    # Сервер использует логику установщика — копируем и его.
+    if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $target 'install.ps1') -Force
+    }
+
+    Write-Ok "Панель управления: $target"
+
+    return @"
+# >>> claude-code-setup (managed) v1:panel >>>
+function claude-panel { & "`$HOME\.claude\panel\server.ps1" }
+# <<< claude-code-setup (managed) v1:panel <<<
+"@
+}
+
 function Show-FinalInstructions {
     param(
         [Parameter(Mandatory)]$Catalog,
@@ -1182,7 +1228,8 @@ function Show-FinalInstructions {
         [Parameter(Mandatory)][string]$SettingsPath,
         [Parameter(Mandatory)][string]$KeyPath,
         [Parameter(Mandatory)][string[]]$ProfilesUpdated,
-        [string]$KeyStatus = ''
+        [string]$KeyStatus = '',
+        [switch]$HasPanel
     )
 
     Write-Host ''
@@ -1201,6 +1248,9 @@ function Show-FinalInstructions {
     Write-Host '  Запуск:' -ForegroundColor White
     Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
     Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
+    if ($HasPanel) {
+        Write-Host ("    " + 'claude-panel'.PadRight(23) + '# панель управления в браузере') -ForegroundColor Cyan
+    }
     Write-Host ''
 
     if ($ProfilesUpdated -and $ProfilesUpdated.Count -gt 0) {
@@ -1346,9 +1396,17 @@ function Invoke-Setup {
     $keyFile      = New-KeyFile -Slug $catalog.Slug -Token $token -AuthStyle $AuthStyle
 
     # 9. Команда запуска
+    $panelBlock = $null
+    if (-not $NoPanel) { $panelBlock = Install-Panel }
+
+    $extraBlocks = @()
+    $extraSlugs  = @()
+    if ($panelBlock) { $extraBlocks = @($panelBlock.Trim()); $extraSlugs = @('panel') }
+
     $profiles = Update-ShellProfiles -Slug $catalog.Slug `
                                     -SettingsFileName ([System.IO.Path]::GetFileName($settingsFile)) `
-                                    -KeyFileName ([System.IO.Path]::GetFileName($keyFile))
+                                    -KeyFileName ([System.IO.Path]::GetFileName($keyFile)) `
+                                    -ExtraBlocks $extraBlocks -ExtraSlugs $extraSlugs
 
     # 10. Проверка ключа реальным запросом
     $keyStatus = ''
@@ -1398,7 +1456,7 @@ function Invoke-Setup {
     # 11. Итоговая информация и пауза: человек читает, потом решает — запускать
     #     Claude Code сейчас или выйти.
     Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
-                          -ProfilesUpdated $profiles -KeyStatus $keyStatus
+                          -ProfilesUpdated $profiles -KeyStatus $keyStatus -HasPanel:([bool]$panelBlock)
 
     if ($NoLaunch -or $NonInteractive) { return 0 }
 

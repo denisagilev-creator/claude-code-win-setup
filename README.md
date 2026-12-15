@@ -63,6 +63,22 @@ the config file, so the config is safe to share or commit.
 
 ---
 
+## Control panel
+
+```powershell
+claude-panel
+```
+
+Opens a local page in your browser: the list of profiles, editing of provider / model /
+key / context window, a **key check** with a real request, and a button that launches
+Claude Code with the profile you picked.
+
+No Node.js, no Python, no admin rights — the server is written in plain PowerShell
+and listens on `127.0.0.1` only, behind a random token.
+Details: [docs/PANEL.md](docs/PANEL.md).
+
+---
+
 ## Providers
 
 | # | Provider | Base URL | Command | Notes |
@@ -147,8 +163,9 @@ Full troubleshooting guide: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) *
 |---|---|
 | `install.ps1` | the installer — the only file you need |
 | `install.cmd` | wrapper for running it from `cmd` |
+| `panel/` | the local control panel: `server.ps1` + `index.html` |
 | `templates/` | the config templates it deploys into `~/.claude/` |
-| `tests/Test-Install.ps1` | 90 automated checks, no external dependencies |
+| `tests/` | 123 automated checks, no external dependencies |
 | `docs/` | detailed documentation |
 | `.github/workflows/validate.yml` | CI: parsing, encoding check, tests, PSScriptAnalyzer, sandbox run |
 

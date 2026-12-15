@@ -16,7 +16,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($file in @('./install.ps1', './tests/Test-Install.ps1')) {
+          foreach ($file in @('./install.ps1', './panel/server.ps1', './tests/Test-Install.ps1', './tests/Test-Panel.ps1')) {
               $errors = $null
               [System.Management.Automation.Language.Parser]::ParseFile(
                   (Resolve-Path $file).Path, [ref]$null, [ref]$errors) | Out-Null
@@ -35,7 +35,7 @@ jobs:
         run: |
           # Windows PowerShell 5.1 читает .ps1 без BOM в однобайтовой кодировке
           # и ломает парсер на кириллице. Проверяем, чтобы это не всплыло у людей.
-          foreach ($file in @('./install.ps1', './tests/Test-Install.ps1')) {
+          foreach ($file in @('./install.ps1', './panel/server.ps1', './tests/Test-Install.ps1', './tests/Test-Panel.ps1')) {
               $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $file).Path)
               $hasBom = $bytes.Length -gt 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
               if (-not $hasBom) {
@@ -51,6 +51,15 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ./tests/Test-Install.ps1
           if ($LASTEXITCODE -ne 0) {
               Write-Host '::error::Юнит-проверки не прошли'
+              exit 1
+          }
+
+      - name: Проверки панели управления
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ./tests/Test-Panel.ps1
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host '::error::Проверки панели не прошли'
               exit 1
           }
 
