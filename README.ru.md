@@ -27,8 +27,11 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 **Одна команда** — вставь в PowerShell и нажми Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 ```
+
+(`iex` — короткий синоним, но на части машин таблица алиасов урезана, поэтому
+в команде полное имя.)
 
 **Дальше прочитай итог** — где лежат конфиг и ключ, как их поменять — **и нажми
 Enter**: Claude Code запустится прямо в этом окне. Esc — выйти, запустить позже

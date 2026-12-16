@@ -414,8 +414,12 @@ $readme = Get-Content (Join-Path $RepoRoot 'README.md') -Raw -Encoding UTF8
 
 # Главная команда установки — одна строка. Проверяем, что она в README есть
 # и что скрипт переживает именно такую форму (irm отдаёт строку с BOM).
-Assert-True ($readme -match '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| ie\s*$') `
-    'в README есть главная команда одной строкой'
+# Полное имя Invoke-Expression, а не алиас: на части машин таблица алиасов
+# урезана, и короткий `ie` там просто не существует.
+Assert-True ($readme -match '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| Invoke-Expression\s*$') `
+    'в README есть главная команда одной строкой (полное имя Invoke-Expression)'
+Assert-True ($readme -notmatch '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| ie\s*$') `
+    'в README нет команды с ненадёжным алиасом ie'
 Assert-True ($readme -match '\[scriptblock\]::Create') 'в README есть и запасная форма через scriptblock'
 Assert-True ($readme -notmatch 'OWNER/REPO') 'в README не осталось плейсхолдера OWNER/REPO'
 

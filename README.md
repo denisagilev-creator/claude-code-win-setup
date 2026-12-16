@@ -27,8 +27,11 @@ No Docker. No LiteLLM. No local models. **Node.js is not required.**
 One command in PowerShell — paste it and press Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 ```
+
+(`iex` is the short synonym — but some machines have their alias table trimmed,
+so the full cmdlet name is the safe one.)
 
 Then:
 

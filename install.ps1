@@ -28,7 +28,7 @@
       * проверяет ключ реальным запросом и при 401 предлагает ввести его заново.
 
 .EXAMPLE
-    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
+    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
 
 .EXAMPLE
     .\install.ps1 -Provider DeepSeek -Model deepseek-flash -ApiKey $env:DEEPSEEK_KEY -NonInteractive
@@ -42,7 +42,7 @@
 # Аргументы
 #
 # Блока param() здесь намеренно НЕТ. Скрипт должен запускаться и как файл, и как
-# текст (`irm | ie`), и в обоих случаях перед скриптом может оказаться BOM-символ
+# текст (`irm | Invoke-Expression`), и в обоих случаях перед скриптом может оказаться BOM-символ
 # (U+FEFF). Блок param() обязан быть самым первым в блоке, поэтому с BOM он не
 # парсится вовсе: «Непредвиденный атрибут "CmdletBinding"». Без param() скрипт
 # остаётся обычным списком команд, а аргументы приходят в $args.
@@ -135,7 +135,7 @@ $script:ClaudeBin  = Join-Path $env:USERPROFILE '.local\bin'
 $script:InstallUri = 'https://claude.ai/install.ps1'
 $script:BootstrapUri = 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1'
 # Тот же репозиторий, откуда пришёл этот скрипт: нужен, когда установщик
-# запущен через `irm | ie` и рядом нет папки panel.
+# запущен через `irm | Invoke-Expression` и рядом нет папки panel.
 $script:RepoRaw = 'https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main'
 
 # На кривых машинах переменные вида %LOCALAPPDATA% могут быть пустыми — тогда
@@ -209,7 +209,7 @@ $script:KeySignatures = @(
 )
 
 # Шаблон альтернативного settings.json — БЕЗ СЕКРЕТОВ.
-# Держится в двух местах: здесь (чтобы скрипт работал и через `irm | ie`, где нет
+# Держится в двух местах: здесь (чтобы скрипт работал и через `irm | Invoke-Expression`, где нет
 # доступа к файлам репозитория) и в templates/settings.template.json (чтобы его
 # можно было прочитать глазами). Если файл рядом со скриптом есть — он и используется.
 $script:EmbeddedTemplate = @'
@@ -1419,7 +1419,7 @@ function Install-Panel {
         if (Test-Path -LiteralPath $candidate) { $source = $candidate }
     }
     if (-not $source) {
-        # Запуск через `irm | ie`: своих файлов рядом нет — забираем панель
+        # Запуск через `irm | Invoke-Expression`: своих файлов рядом нет — забираем панель
         # из того же репозитория, откуда пришёл установщик. Только копируем,
         # ничего не выполняем.
         try {
@@ -1763,7 +1763,7 @@ if (-not $SkipMain) {
         Write-Note 'Типовые ошибки — docs/TROUBLESHOOTING.md в репозитории.'
     }
 
-    # exit внутри `irm | ie` закрыл бы пользователю окно PowerShell, а при
+    # exit внутри `irm | Invoke-Expression` закрыл бы пользователю окно PowerShell, а при
     # подключении через точку — родительскому скрипту. Завершаем процесс
     # только когда скрипт запущен как самостоятельный файл.
     if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and $MyInvocation.InvocationName -ne '.') {
