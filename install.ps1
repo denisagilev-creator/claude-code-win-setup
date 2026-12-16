@@ -1,4 +1,6 @@
-﻿#Requires -Version 5.1
+﻿# Директивы requires здесь быть не должно: она работает только в файле
+# сценария, а этот скрипт часто выполняется как текст (irm | Invoke-Expression) —
+# и там такая директива превратилась бы в команду. Проверка версии — ниже, в коде.
 <#
 .SYNOPSIS
     Установщик Claude Code для Windows: ставит сам Claude Code, спрашивает провайдера,
@@ -568,13 +570,17 @@ function Get-ClaudeCandidates {
 }
 
 function Get-ClaudeCommand {
-    <# Ищет CLI: сначала в PATH, потом в известных местах установки. #>
-    $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-
+    <# Ищет CLI. ВАЖНО: .ps1-шим из npm (claude.ps1) не берём — при политике
+       Restricted его нельзя выполнить, а рядом лежит claude.cmd, который
+       запускается всегда. #>
     foreach ($c in (Get-ClaudeCandidates)) {
         if ($c -and (Test-Path -LiteralPath $c)) { return $c }
     }
+
+    $cmd = Get-Command 'claude' -ErrorAction SilentlyContinue |
+           Where-Object { $_.Source -and $_.Source -notlike '*.ps1' } |
+           Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
 
     $wingetRoot = Join-Path $script:LocalAppData 'Microsoft\WinGet\Packages'
     if (Test-Path -LiteralPath $wingetRoot) {
@@ -884,9 +890,24 @@ function Get-KeySignature {
 # Ввод
 # ---------------------------------------------------------------------------
 
+function Read-Line {
+    <# Вопрос пользователю. Если интерактивного ввода нет (перенаправленный
+       stdin, CI) — понятная ошибка вместо зависания или NullReference. #>
+    param([string]$Prompt)
+
+    $answer = Read-Host -Prompt $Prompt
+    if ($null -eq $answer) {
+        throw "Нет интерактивного ввода ($Prompt). Запусти без перенаправления ввода или укажи всё параметрами."
+    }
+    return ([string]$answer).Trim()
+}
+
 function Read-Secret {
     param([string]$Prompt)
     $secure = Read-Host -Prompt $Prompt -AsSecureString
+    if ($null -eq $secure) {
+        throw "Нет интерактивного ввода ($Prompt). Укажи ключ параметром -ApiKey."
+    }
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try {
         $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
@@ -950,7 +971,7 @@ function Select-Provider {
     Write-Note 'Для официального Anthropic выбери 4 и укажи base URL https://api.anthropic.com'
 
     while ($true) {
-        $choice = (Read-Host '  Выбери провайдера (1-4)').Trim()
+        $choice = Read-Line -Prompt '  Выбери провайдера (1-4)'
         switch ($choice) {
             '1' { return $script:ProviderCatalog[0] }
             '2' { return $script:ProviderCatalog[1] }
@@ -973,7 +994,7 @@ function Select-BaseUrl {
     Write-Note 'Endpoint должен говорить на диалекте Anthropic Messages API: POST {base}/v1/messages'
     Write-Note 'OpenAI-совместимые /v1/chat/completions не подойдут.'
     Write-Note "По умолчанию для этого провайдера: $($Catalog.BaseUrl)"
-    $answer = (Read-Host '  Base URL (Enter — по умолчанию)').Trim()
+    $answer = Read-Line -Prompt '  Base URL (Enter — по умолчанию)'
     if (-not $answer) { return $Catalog.BaseUrl }
     return $answer.TrimEnd('/')
 }
@@ -1019,7 +1040,7 @@ function Select-Model {
         }
         Write-Note "По умолчанию: $($Catalog.DefaultModel)"
 
-        $answer = (Read-Host '  Модель (Enter — по умолчанию, номер — из списка)').Trim()
+        $answer = Read-Line -Prompt '  Модель (Enter — по умолчанию, номер — из списка)'
         if (-not $answer) {
             $def = $live | Where-Object { $_.Id -eq $Catalog.DefaultModel } | Select-Object -First 1
             return [pscustomobject]@{ Id = $Catalog.DefaultModel; Context = $(if ($def) { $def.Context } else { $null }) }
@@ -1042,7 +1063,7 @@ function Select-Model {
     }
     Write-Note "Список моделей: $($Catalog.ModelHint)"
 
-    $answer = (Read-Host '  Модель (Enter — по умолчанию)').Trim()
+    $answer = Read-Line -Prompt '  Модель (Enter — по умолчанию)'
     if (-not $answer) { return [pscustomobject]@{ Id = $Catalog.DefaultModel; Context = $null } }
     return [pscustomobject]@{ Id = $answer; Context = $null }
 }
@@ -1069,7 +1090,7 @@ function Select-Use1M {
     Write-Host ''
     Write-Note 'Контекстное окно — сколько текста Claude Code держит в диалоге, прежде чем'
     Write-Note 'сжать историю. У большинства моделей доступно 1 000 000 токенов.'
-    $answer = (Read-Host '  Включить окно 1 000 000 токенов? (Y/n)').Trim().ToLower()
+    $answer = (Read-Line -Prompt '  Включить окно 1 000 000 токенов? (Y/n)').ToLower()
     if (-not $answer) { return [bool]$Catalog.Default1M }
     return ($answer -notlike 'n*')
 }
@@ -1241,7 +1262,7 @@ function Wait-LaunchDecision {
             if ($key.Key -eq 'Escape') { return 'exit' }
         }
     } catch {
-        $answer = (Read-Host '  Enter — запустить, n — выйти').Trim().ToLower()
+        $answer = (Read-Line -Prompt '  Enter — запустить, n — выйти').ToLower()
         if ($answer -eq 'n') { return 'exit' }
         return 'launch'
     }
@@ -1564,7 +1585,7 @@ function Invoke-Setup {
         Write-Note 'Из-за этого профиль не загрузится и команды claude-* в нём не появятся.'
         Write-Note 'Запускатели .cmd (claude-ai.cmd) работают в любом случае.'
         if (-not $NonInteractive) {
-            $answer = (Read-Host '  Разрешить локальные скрипты (RemoteSigned) для твоей учётной записи? (y/N)').Trim().ToLower()
+            $answer = (Read-Line -Prompt '  Разрешить локальные скрипты (RemoteSigned) для твоей учётной записи? (y/N)').ToLower()
             if ($answer -like 'y*') {
                 try {
                     Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force | Out-Null

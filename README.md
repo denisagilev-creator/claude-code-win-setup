@@ -27,11 +27,14 @@ No Docker. No LiteLLM. No local models. **Node.js is not required.**
 One command in PowerShell — paste it and press Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
+Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ForEach-Object { $_.TrimStart([char]0xFEFF) } | Invoke-Expression
 ```
 
-(`iex` is the short synonym — but some machines have their alias table trimmed,
-so the full cmdlet name is the safe one.)
+Why so long? The file is saved with a UTF-8 BOM (Windows PowerShell 5.1 needs it to
+read the Russian text correctly), and a BOM is *not* whitespace for the parser — it
+becomes a stray token and breaks the script. `TrimStart` removes it.
+Full cmdlet names are used because some machines have their alias table trimmed:
+`irm`, `iex` and even `ie` are not guaranteed to exist.
 
 Then:
 
@@ -51,7 +54,7 @@ curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisag
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 
 # то же, но без загрузки: скрипт выполняется прямо из строки
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1).TrimStart([char]0xFEFF)))
 ```
 
 ### Every morning after that

@@ -27,11 +27,24 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 **Одна команда** — вставь в PowerShell и нажми Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
+Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ForEach-Object { $_.TrimStart([char]0xFEFF) } | Invoke-Expression
 ```
 
-(`iex` — короткий синоним, но на части машин таблица алиасов урезана, поэтому
-в команде полное имя.)
+Почему так длинно: файл сохранён с UTF-8 BOM (Windows PowerShell 5.1 иначе не
+прочитает русский текст), а BOM для парсера — **не пробел, а отдельный токен**,
+и скрипт на нём ломается. `TrimStart` его убирает. И везде используются полные
+имена командлетов: `irm`, `iex` и даже `ie` на части машин отсутствуют.
+
+Другие формы:
+
+```powershell
+# как файл — остаётся на диске, удобно для отладки
+curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+
+# то же, но без загрузки: скрипт выполняется прямо из строки
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1).TrimStart([char]0xFEFF)))
+```
 
 **Дальше прочитай итог** — где лежат конфиг и ключ, как их поменять — **и нажми
 Enter**: Claude Code запустится прямо в этом окне. Esc — выйти, запустить позже

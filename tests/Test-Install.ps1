@@ -90,6 +90,10 @@ $scriptTextAll = Get-Content -LiteralPath $Script -Raw
 $scriptHead    = ($scriptTextAll -split '(?m)^function ')[0]
 Assert-True ($scriptHead -notmatch '(?m)^\s*\[CmdletBinding\(\)\]') 'в верхней части скрипта нет CmdletBinding — он должен работать как текст'
 Assert-True ($scriptHead -notmatch '(?m)^\s*param\s*\(') 'в верхней части скрипта нет блока param — из-за него ломался запуск через irm'
+Assert-True ($scriptHead -notmatch '(?m)^\s*#requires') 'нет директивы requires в начале файла'
+# Токен requires не должен встречаться ВООБЩЕ: даже в комментарии парсер
+# цепляется за него, когда перед текстом стоит BOM (irm отдаёт строку с BOM).
+Assert-True ($scriptTextAll -notmatch '(?i)#requires') 'в скрипте нет токена requires — парсер спотыкается о него при BOM'
 
 # Загружаем функции установщика без запуска основного сценария
 . $Script -SkipMain
@@ -407,17 +411,58 @@ Assert-True (-not (Test-IsPowerShellScript -Content 'Not Found')) 'тексто�
 Assert-True (-not (Test-IsPowerShellScript -Content 'null')) 'ответ null отвергается'
 
 # ---------------------------------------------------------------------------
+Write-Host 'Главная форма: irm | ie' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+# Файл читается БАЙТАМИ — ровно как это делает irm, — вместе с BOM, и
+# выполняется через Invoke-Expression. Это та самая команда, которую вводит
+# человек, и она ломалась дважды: с #Requires и с блоком param.
+$ieDir = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-ie-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $ieDir | Out-Null
+$ieLinks = Join-Path $ieDir 'links'
+New-Item -ItemType Directory -Path $ieLinks | Out-Null
+
+$savedProfile = $env:USERPROFILE
+$savedHome    = $env:HOME
+try {
+    $env:USERPROFILE = $ieDir
+    $env:HOME        = $ieDir
+
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    # Ровно то, что делает команда из README: читаем файл байтами (как irm) и
+    # убираем BOM — без этого текст не выполнится: BOM не пробел, а отдельный токен.
+    $cmd = "`$t=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes('$scriptPath')).TrimStart([char]0xFEFF); " +
+           "`$args=@('-Preset','deepseek','-ApiKey','$keyStub','-NonInteractive','-NoSmokeTest'," +
+           "'-SkipClaudeInstall','-NoPanel','-ShortcutDirs','$ieLinks'); " +
+           "Invoke-Expression `$t"
+    $ieOut = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1
+    $ieCode = $LASTEXITCODE
+    $ieText = (@($ieOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n")
+
+    # Форма irm | ie не умеет принимать аргументы (текст выполняется как список
+    # команд), поэтому проверяем главное: скрипт распарсился, начал работу и
+    # при отсутствии ввода сообщил об этом понятно, а не завис.
+    Assert-True ($ieText -match 'Установщик Claude Code для Windows') `
+        'запуск как текст: скрипт распарсился и начал работу'
+    Assert-True ($ieText -match 'Нет интерактивного ввода') `
+        'запуск как текст без ввода: понятная ошибка, а не зависание'
+} finally {
+    $env:USERPROFILE = $savedProfile
+    $env:HOME        = $savedHome
+}
+
+# ---------------------------------------------------------------------------
 Write-Host 'Документация' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 
 $readme = Get-Content (Join-Path $RepoRoot 'README.md') -Raw -Encoding UTF8
 
 # Главная команда установки — одна строка. Проверяем, что она в README есть
-# и что скрипт переживает именно такую форму (irm отдаёт строку с BOM).
-# Полное имя Invoke-Expression, а не алиас: на части машин таблица алиасов
-# урезана, и короткий `ie` там просто не существует.
-Assert-True ($readme -match '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| Invoke-Expression\s*$') `
-    'в README есть главная команда одной строкой (полное имя Invoke-Expression)'
+# и что скрипт переживает именно такую форму (Invoke-RestMethod отдаёт строку
+# с BOM, а его нужно убрать — иначе текст не выполнится).
+Assert-True ($readme -match '(?m)^\s*Invoke-RestMethod https://raw\.githubusercontent\.com/\S+ \| ForEach-Object') `
+    'в README есть главная команда одной строкой'
+Assert-True ($readme -match 'TrimStart\(\[char\]0xFEFF\)') 'в README главная команда убирает BOM перед выполнением'
 Assert-True ($readme -notmatch '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| ie\s*$') `
     'в README нет команды с ненадёжным алиасом ie'
 Assert-True ($readme -match '\[scriptblock\]::Create') 'в README есть и запасная форма через scriptblock'
