@@ -27,16 +27,23 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 **Одна команда** — вставь в PowerShell и нажми Enter:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
 ```
 
 **Дальше прочитай итог** — где лежат конфиг и ключ, как их поменять — **и нажми
 Enter**: Claude Code запустится прямо в этом окне. Esc — выйти, запустить позже
 командой `claude-ai`.
 
-> Почему не `irm … | ie`: эта форма выполняет текст как список команд, и скрипт
-> с блоком `param()` так не парсится. `[scriptblock]::Create(...)` делает из него
-> настоящий скрипт — и он работает даже там, где политика запрещает запуск .ps1.
+Другие формы — на выбор:
+
+```powershell
+# как файл — остаётся на диске, удобно для отладки
+curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+
+# то же, но без загрузки: скрипт выполняется прямо из строки
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+```
 
 ### Каждое утро потом
 

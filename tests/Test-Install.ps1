@@ -75,6 +75,22 @@ $parseErrors = $null
 $null = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$parseErrors)
 Assert-True (-not $parseErrors -or $parseErrors.Count -eq 0) 'install.ps1 парсится без ошибок'
 
+# Скрипт должен переживать BOM перед своим началом: irm отдаёт строку, где
+# U+FEFF стоит первым символом, и блок param() тогда не парсится вовсе.
+# Поэтому блока param() нет — и это проверяем отдельно.
+$rawBytes = [System.IO.File]::ReadAllBytes($Script)
+$asText   = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+Assert-True ($asText[0] -eq [char]0xFEFF) 'файл сохранён с BOM (без него Windows PowerShell 5.1 ломает кириллицу)'
+
+$bomErrors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseInput($asText, [ref]$null, [ref]$bomErrors)
+Assert-True (-not $bomErrors -or $bomErrors.Count -eq 0) 'скрипт парсится даже когда перед ним BOM (irm | ie)'
+
+$scriptTextAll = Get-Content -LiteralPath $Script -Raw
+$scriptHead    = ($scriptTextAll -split '(?m)^function ')[0]
+Assert-True ($scriptHead -notmatch '(?m)^\s*\[CmdletBinding\(\)\]') 'в верхней части скрипта нет CmdletBinding — он должен работать как текст'
+Assert-True ($scriptHead -notmatch '(?m)^\s*param\s*\(') 'в верхней части скрипта нет блока param — из-за него ломался запуск через irm'
+
 # Загружаем функции установщика без запуска основного сценария
 . $Script -SkipMain
 
@@ -396,11 +412,11 @@ Write-Host 'Документация' -ForegroundColor Cyan
 
 $readme = Get-Content (Join-Path $RepoRoot 'README.md') -Raw -Encoding UTF8
 
-# Алиас `ie` есть не во всех сборках PowerShell — в инструкциях нельзя
-# предлагать его как команду (упоминать в объяснении «почему не надо» можно).
-$badPipe = '(?m)^\s*(irm|iwr)\s+\S+\s*\|\s*(ie|iex|Invoke-Expression)\s*$'
-Assert-True ($readme -notmatch $badPipe) 'в README нет команды, где скрипт скармливается в Invoke-Expression'
-Assert-True ($readme -match '\[scriptblock\]::Create') 'в README есть рабочая форма через scriptblock'
+# Главная команда установки — одна строка. Проверяем, что она в README есть
+# и что скрипт переживает именно такую форму (irm отдаёт строку с BOM).
+Assert-True ($readme -match '(?m)^\s*irm https://raw\.githubusercontent\.com/\S+ \| ie\s*$') `
+    'в README есть главная команда одной строкой'
+Assert-True ($readme -match '\[scriptblock\]::Create') 'в README есть и запасная форма через scriptblock'
 Assert-True ($readme -notmatch 'OWNER/REPO') 'в README не осталось плейсхолдера OWNER/REPO'
 
 $scriptText = Get-Content -LiteralPath $Script -Raw

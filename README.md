@@ -27,7 +27,7 @@ No Docker. No LiteLLM. No local models. **Node.js is not required.**
 One command in PowerShell — paste it and press Enter:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
 ```
 
 Then:
@@ -40,10 +40,16 @@ Then:
 
 That is the whole flow — there is nothing else to type.
 
-> Why not `irm … | ie`? That form runs the text as a list of commands, and a
-> script with a `param()` block does not parse that way. Wrapping it in
-> `[scriptblock]::Create(...)` makes it a real script — and it also works on
-> machines where the execution policy forbids running `.ps1` files.
+Other forms, if you prefer them:
+
+```powershell
+# как файл — остаётся на диске, удобно для отладки
+curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
+
+# то же, но без загрузки: скрипт выполняется прямо из строки
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1)))
+```
 
 ### Every morning after that
 

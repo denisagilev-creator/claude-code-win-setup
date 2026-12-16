@@ -28,7 +28,7 @@
       * проверяет ключ реальным запросом и при 401 предлагает ввести его заново.
 
 .EXAMPLE
-    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | Invoke-Expression
+    irm https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ie
 
 .EXAMPLE
     .\install.ps1 -Provider DeepSeek -Model deepseek-flash -ApiKey $env:DEEPSEEK_KEY -NonInteractive
@@ -38,33 +38,89 @@
     локального Whisper. Только Claude Code + два файла в ~/.claude.
 #>
 
-[CmdletBinding()]
-param(
-    # --- интерактивные параметры (можно задать заранее, например для CI) ---
-    [ValidateSet('DeepSeek', 'OpenRouter', 'RouterAI', 'Custom')]
-    [string]$Provider,
+# ---------------------------------------------------------------------------
+# Аргументы
+#
+# Блока param() здесь намеренно НЕТ. Скрипт должен запускаться и как файл, и как
+# текст (`irm | ie`), и в обоих случаях перед скриптом может оказаться BOM-символ
+# (U+FEFF). Блок param() обязан быть самым первым в блоке, поэтому с BOM он не
+# парсится вовсе: «Непредвиденный атрибут "CmdletBinding"». Без param() скрипт
+# остаётся обычным списком команд, а аргументы приходят в $args.
+# ---------------------------------------------------------------------------
 
-    [string]$Model,
-    [string]$ApiKey,
-    [string]$BaseUrl,
-    [ValidateSet('bearer', 'x-api-key')]
-    [string]$AuthStyle = 'bearer',
-    [int]$ContextWindow = 450000,
-    [Nullable[bool]]$Use1MContext = $null,
+$Provider       = $null
+$Model          = $null
+$ApiKey         = $null
+$BaseUrl        = $null
+$AuthStyle      = 'bearer'
+$ContextWindow  = 450000
+$Use1MContext   = $null
+$Preset         = $null
+$ShortcutDirs   = @()
+$NonInteractive = $false
+$AskKeyOnly     = $false
+$SkipClaudeInstall = $false
+$NoSmokeTest    = $false
+$NoLaunch       = $false
+$NoPanel        = $false
+$NoShortcuts    = $false
+$NoShims        = $false
+$SkipMain       = $false
 
-    [switch]$NonInteractive,
-    [switch]$NoLaunch,         # не открывать новое окно с Claude Code
-    [switch]$NoPanel,          # не разворачивать панель управления
-    [switch]$NoShortcuts,      # не создавать ярлыки
-    [switch]$NoShims,          # не создавать запускатели .cmd
-    [string[]]$ShortcutDirs,   # куда класть ярлыки (по умолчанию — рабочий стол и «Пуск»)
-    [switch]$AskKeyOnly,       # все параметры заданы — спрашивается только ключ
-    [ValidateSet('deepseek', 'openrouter', 'routerai', 'custom')]
-    [string]$Preset,           # готовая связка провайдер + модель
-    [switch]$SkipClaudeInstall,
-    [switch]$NoSmokeTest,
-    [switch]$SkipMain          # внутренний: только загрузить функции (для тестов)
-)
+# Разбор: -Имя значение | -Имя=значение | -Переключатель
+$__argv = @{}
+$__i = 0
+while ($__i -lt $args.Count) {
+    $__a = [string]$args[$__i]
+    if ($__a.StartsWith('-')) {
+        if ($__a -match '^-{1,2}([^=]+)=(.*)$') {
+            $__argv[$matches[1]] = $matches[2]
+            $__i++
+            continue
+        }
+        $__name = $__a.TrimStart('-')
+        $__next = if ($__i + 1 -lt $args.Count) { [string]$args[$__i + 1] } else { '' }
+        if ($__next -eq '' -or $__next.StartsWith('-')) {
+            $__argv[$__name] = $true
+            $__i++
+        } else {
+            $__argv[$__name] = $__next
+            $__i += 2
+        }
+    } else {
+        $__i++
+    }
+}
+
+if ($__argv.ContainsKey('Provider'))       { $Provider       = [string]$__argv['Provider'] }
+if ($__argv.ContainsKey('Model'))          { $Model          = [string]$__argv['Model'] }
+if ($__argv.ContainsKey('ApiKey'))         { $ApiKey         = [string]$__argv['ApiKey'] }
+if ($__argv.ContainsKey('BaseUrl'))        { $BaseUrl        = [string]$__argv['BaseUrl'] }
+if ($__argv.ContainsKey('AuthStyle'))      { $AuthStyle      = [string]$__argv['AuthStyle'] }
+if ($__argv.ContainsKey('ContextWindow'))  { $ContextWindow  = [int]$__argv['ContextWindow'] }
+if ($__argv.ContainsKey('Preset'))         { $Preset         = [string]$__argv['Preset'] }
+if ($__argv.ContainsKey('ShortcutDirs'))   { $ShortcutDirs   = @(([string]$__argv['ShortcutDirs']) -split ',') }
+if ($__argv.ContainsKey('Use1MContext'))   { $Use1MContext   = ([string]$__argv['Use1MContext'] -match '^(1|true|yes|y)$') }
+
+if ($__argv.ContainsKey('NonInteractive'))    { $NonInteractive    = $true }
+if ($__argv.ContainsKey('AskKeyOnly'))        { $AskKeyOnly        = $true }
+if ($__argv.ContainsKey('SkipClaudeInstall')) { $SkipClaudeInstall = $true }
+if ($__argv.ContainsKey('NoSmokeTest'))       { $NoSmokeTest       = $true }
+if ($__argv.ContainsKey('NoLaunch'))          { $NoLaunch          = $true }
+if ($__argv.ContainsKey('NoPanel'))           { $NoPanel           = $true }
+if ($__argv.ContainsKey('NoShortcuts'))       { $NoShortcuts       = $true }
+if ($__argv.ContainsKey('NoShims'))           { $NoShims           = $true }
+if ($__argv.ContainsKey('SkipMain'))          { $SkipMain          = $true }
+
+if ($Provider -and $Provider -notin @('DeepSeek', 'OpenRouter', 'RouterAI', 'Custom')) {
+    throw "Неизвестный провайдер: $Provider (DeepSeek, OpenRouter, RouterAI, Custom)"
+}
+if ($AuthStyle -and $AuthStyle -notin @('bearer', 'x-api-key')) {
+    throw "Неизвестный стиль авторизации: $AuthStyle (bearer, x-api-key)"
+}
+if ($Preset -and $Preset -notin @('deepseek', 'openrouter', 'routerai', 'custom')) {
+    throw "Неизвестный пресет: $Preset (deepseek, openrouter, routerai, custom)"
+}
 
 $ErrorActionPreference = 'Stop'
 
