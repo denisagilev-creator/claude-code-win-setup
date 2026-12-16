@@ -46,6 +46,20 @@ Then:
 
 That is the whole flow — there is nothing else to type.
 
+### What the installer does on its own
+
+You answer three questions; everything else is handled automatically:
+
+| | |
+|---|---|
+| **Installs Claude Code** | native installer → winget → npm (with Node.js) — whichever works on your network |
+| **Repairs a broken npm install** | if npm skipped its postinstall, the placeholder is detected and the real binary is restored |
+| **Adds the folder to PATH** | so `claude-ai` works in any new terminal |
+| **Creates launchers** | `claude-ai.cmd` and `claude-<profile>.cmd` in `~/.claude/bin` — these work even where the execution policy forbids running `.ps1` |
+| **Creates desktop shortcuts** | *Claude Code* and *Control panel* |
+| **Checks the key** | one real request to the provider, with a clear verdict |
+| **Starts Claude Code** | on Enter, in a new window with the right profile |
+
 Other forms, if you prefer them:
 
 ```powershell

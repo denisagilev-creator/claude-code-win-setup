@@ -1674,14 +1674,17 @@ function Invoke-Setup {
     }
 
     # npm мог не выполнить postinstall — тогда вместо бинарника заглушка,
-    # и claude работает только в режиме --print. Спрашиваем: выполнить
-    # install.cjs из уже установленного пакета — это сторонний код.
-    if ($claude -and $claude -like '*\npm\claude.cmd' -and -not $NonInteractive) {
+    # и claude работает только в режиме --print. Восстанавливаем сами:
+    # install.cjs — штатный скрипт того же пакета, который пользователь и так
+    # поставил через npm.
+    if ($claude -and $claude -like '*\npm\claude.cmd') {
         if (Test-NpmClaudeCodeBroken) {
-            Write-Warn 'npm не выполнил postinstall: вместо настоящего бинарника стоит заглушка.'
-            Write-Note 'В таком виде Claude Code принимает только --print и работает неправильно.'
-            $answer = Read-Line -Prompt '  Выполнить install.cjs из установленного npm-пакета и восстановить бинарник? (y/N)'
-            if ($answer -like 'y*') { [void](Repair-NpmClaudeCode) }
+            Write-Note 'npm не выполнил postinstall: вместо настоящего бинарника стоит заглушка — восстанавливаю.'
+            if (Repair-NpmClaudeCode) {
+                Write-Ok 'Бинарник Claude Code восстановлен.'
+            } else {
+                Write-Warn 'Восстановить бинарник не удалось — Claude Code будет работать неправильно.'
+            }
         }
     }
 

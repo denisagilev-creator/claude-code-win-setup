@@ -341,7 +341,7 @@ Test-InstallerForm -Label 'Запуск из файла' -ExpectPanel -Command (
     "& '$scriptPath' -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall")
 
 Test-InstallerForm -Label 'Запуск через scriptblock' -Command (
-    "& ([scriptblock]::Create((Get-Content '$scriptPath' -Raw))) -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall")
+    "& ([scriptblock]::Create((Get-Content '$scriptPath' -Raw))) -Preset deepseek -ApiKey '$keyStub' -NonInteractive -NoSmokeTest -SkipClaudeInstall -NoPanel")
 
 Test-InstallerForm -Label 'Запуск через scriptblock с явными параметрами' -Command (
     "& ([scriptblock]::Create((Get-Content '$scriptPath' -Raw))) -Provider DeepSeek -Model deepseek-flash -ApiKey '$keyStub' -AskKeyOnly -NoSmokeTest -SkipClaudeInstall")

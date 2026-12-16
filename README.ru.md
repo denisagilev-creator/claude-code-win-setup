@@ -14,21 +14,14 @@ DeepSeek, OpenRouter, RouterAI или любой свой Anthropic-совмес
 
 ## Запуск
 
-Вставь в PowerShell и нажми Enter. Две строки — загрузка и запуск:
-
-```powershell
-curl.exe -L -o "$env:TEMP\install.ps1" https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1
-powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
-```
-
-Установщик спросит провайдера, модель и API-ключ — и всё. Node.js, Python и Docker
-не нужны.
-
 **Одна команда** — вставь в PowerShell и нажми Enter:
 
 ```powershell
 Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1 | ForEach-Object { $_.TrimStart([char]0xFEFF) } | Invoke-Expression
 ```
+
+Установщик спросит провайдера, модель и API-ключ — и всё. Node.js, Python и Docker
+не нужны.
 
 Почему так длинно: файл сохранён с UTF-8 BOM (Windows PowerShell 5.1 иначе не
 прочитает русский текст), а BOM для парсера — **не пробел, а отдельный токен**,
@@ -45,6 +38,20 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 # то же, но без загрузки: скрипт выполняется прямо из строки
 & ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1).TrimStart([char]0xFEFF)))
 ```
+
+### Что установщик делает сам
+
+Ты отвечаешь на три вопроса, остальное — автоматически:
+
+| | |
+|---|---|
+| **Ставит Claude Code** | нативный установщик → winget → npm (с Node.js) — что сработает в твоей сети |
+| **Чинит сломанный npm-инсталл** | если npm пропустил postinstall, заглушка обнаруживается и настоящий бинарник восстанавливается |
+| **Добавляет каталог в PATH** | чтобы `claude-ai` работал в любом новом окне |
+| **Создаёт запускатели** | `claude-ai.cmd` и `claude-<профиль>.cmd` в `~/.claude/bin` — работают даже там, где политика запрещает .ps1 |
+| **Создаёт ярлыки** | «Claude Code» и «Панель Claude Code» |
+| **Проверяет ключ** | один реальный запрос провайдеру, с однозначным вердиктом |
+| **Запускает Claude Code** | по Enter, в новом окне с нужным профилем |
 
 **Дальше прочитай итог** — где лежат конфиг и ключ, как их поменять — **и нажми
 Enter**: Claude Code запустится прямо в этом окне. Esc — выйти, запустить позже
