@@ -1329,6 +1329,59 @@ start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File
     Write-Ok "Запускатели .cmd: $binDir (работают при любой политике выполнения)"
 }
 
+function Test-NpmClaudeCodeBroken {
+    <# npm 11 может не выполнить postinstall (новая политика allowScripts).
+       Тогда в пакете остаётся 1-килобайтная заглушка вместо настоящего
+       бинарника, и claude умеет только --print. Возвращает $true, если так. #>
+
+    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    if (-not $npm) { return $false }
+
+    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
+    $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
+
+    $pkgBin    = Join-Path $npmRoot '@anthropic-ai\claude-code\bin\claude.exe'
+    $pkgScript = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
+    if (-not (Test-Path -LiteralPath $pkgScript)) { return $false }
+
+    # Настоящий бинарник — сотни мегабайт; заглушка — килобайт.
+    if (-not (Test-Path -LiteralPath $pkgBin)) { return $true }
+    return ((Get-Item -LiteralPath $pkgBin).Length -lt 10MB)
+}
+
+function Repair-NpmClaudeCode {
+    <# Запускает install.cjs из установленного npm-пакета: он копирует
+       нативный бинарник на место заглушки. Вызывается только после согласия
+       пользователя. #>
+
+    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    if (-not $npm) { return $false }
+
+    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
+    $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
+
+    $pkgScript = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
+    if (-not (Test-Path -LiteralPath $pkgScript)) { return $false }
+
+    $node = Get-Command 'node' -ErrorAction SilentlyContinue
+    if (-not $node) {
+        Write-Warn 'Node.js не найден — нативный бинарник Claude Code из npm не восстановить.'
+        return $false
+    }
+
+    Write-Step 'Восстанавливаю нативный бинарник Claude Code…'
+    $res = Invoke-Native -Exe $node.Source -Arguments @($pkgScript)
+    if ($res.ExitCode -ne 0) {
+        Write-Warn 'Не удалось выполнить install.cjs:'
+        ($res.Output | Select-Object -Last 5) | ForEach-Object { Write-Note "  $_" }
+        return $false
+    }
+    Write-Ok 'Нативный бинарник восстановлен.'
+    return $true
+}
+
 function New-Shortcut {
     <# Создаёт .lnk. Только то, что уже лежит на диске — ничего не скачивает. #>
     param(
@@ -1620,6 +1673,18 @@ function Invoke-Setup {
         Ensure-PathEntry -Directory (Split-Path -Parent $claude)
     }
 
+    # npm мог не выполнить postinstall — тогда вместо бинарника заглушка,
+    # и claude работает только в режиме --print. Спрашиваем: выполнить
+    # install.cjs из уже установленного пакета — это сторонний код.
+    if ($claude -and $claude -like '*\npm\claude.cmd' -and -not $NonInteractive) {
+        if (Test-NpmClaudeCodeBroken) {
+            Write-Warn 'npm не выполнил postinstall: вместо настоящего бинарника стоит заглушка.'
+            Write-Note 'В таком виде Claude Code принимает только --print и работает неправильно.'
+            $answer = Read-Line -Prompt '  Выполнить install.cjs из установленного npm-пакета и восстановить бинарник? (y/N)'
+            if ($answer -like 'y*') { [void](Repair-NpmClaudeCode) }
+        }
+    }
+
     # 3. Провайдер
     $catalog = Select-Provider
     Write-Ok "Провайдер: $($catalog.Name)"
@@ -1759,8 +1824,17 @@ function Invoke-Setup {
     if ($decision -eq 'launch') {
         Write-Host ''
         Write-Step 'Запускаю Claude Code…'
-        Import-KeyFile -Path $keyFile
-        & $claude --settings $settingsFile
+        # Через шим в новом окне: он сам подкладывает ключ из .env и открывает
+        # полноценную интерактивную сессию (в текущем окне запускать нельзя —
+        # установщик уже отработал).
+        $shim = Join-Path (Join-Path $script:ClaudeDir 'bin') "claude-$($catalog.Slug).cmd"
+        if (Test-Path -LiteralPath $shim) {
+            Start-Process -FilePath $shim | Out-Null
+            Write-Note 'Открылось новое окно с Claude Code.'
+        } else {
+            Import-KeyFile -Path $keyFile
+            & $claude --settings $settingsFile
+        }
     } else {
         Write-Host ''
         Write-Note 'Не запускаю Claude Code. Позже — командой claude-ai в новом окне PowerShell.'
