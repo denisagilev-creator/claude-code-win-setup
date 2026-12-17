@@ -134,7 +134,7 @@
 </main>
 
 <script>
-const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const TOKEN = '';
 const WANT_PROFILE = new URLSearchParams(location.search).get('profile') || '';
 let state = { profiles: [], providers: [] };
 let current = null;
@@ -153,7 +153,7 @@ async function api(path, opts = {}) {
   if (!url.searchParams.has('t')) url.searchParams.set('t', TOKEN);
   const res = await fetch(url, {
     method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', 'x-panel-token': TOKEN },
+    headers: { 'Content-Type': 'application/json' },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   const text = await res.text();

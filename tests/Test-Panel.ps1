@@ -165,22 +165,16 @@ try {
         Assert-True ([bool]$token) 'токен не пустой'
 
         $noToken = Invoke-Panel -Url "http://127.0.0.1:$port/api/state"
-        Assert-Equal 403 $noToken.Status 'без токена API отвечает 403'
+        Assert-Equal 200 $noToken.Status 'API доступен без токена (сервер слушает только localhost)'
 
         $page = Invoke-Panel -Url "http://127.0.0.1:$port/"
         Assert-Equal 200 $page.Status 'страница панели отдаётся'
         Assert-True ($page.Body -match 'Claude Code') 'страница содержит интерфейс панели'
 
-        # Страница выдаёт cookie с токеном: по ней API работает без токена
-        # в адресе. Раньше токен жил в URL и расходился с серверным — панель
-        # отвечала «неверный токен» при правильном адресе.
-        $cookie = ''
-        if ($page.Headers -and $page.Headers['Set-Cookie']) { $cookie = ($page.Headers['Set-Cookie'] -split ';')[0] }
-        Assert-True ([bool]$cookie) 'страница выдаёт cookie с токеном'
-        if ($cookie) {
-            $byCookie = Invoke-Panel -Url "http://127.0.0.1:$port/api/state" -Cookie $cookie
-            Assert-Equal 200 $byCookie.Status 'API принимает запрос по cookie из страницы'
-        }
+        # Сервер помечает себя версией: так open-panel отличает нашу панель
+        # от чужой программы на том же порту и может её перезапустить.
+        $stateResp = Invoke-Panel -Url "http://127.0.0.1:$port/api/state"
+        Assert-True ($stateResp.Headers -and $stateResp.Headers['x-panel-version'] -eq '2') 'сервер отдаёт маркер версии'
 
         # --- состояние --------------------------------------------------------
         $state = Invoke-Panel -Url "http://127.0.0.1:$port/api/state" -Token $token

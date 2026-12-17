@@ -1,17 +1,26 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Запускает панель управления Claude Code: поднимает сервер (если ещё не поднят)
-    и открывает страницу в браузере.
+    Поднимает панель управления Claude Code и открывает её в браузере.
 
 .DESCRIPTION
-    Вызывается ярлыком на рабочем столе. Никакого фонового процесса на весь
-    день: сервер поднимается по требованию, а по простою выключается сам
-    (IdleMinutes в server.ps1) либо по кнопке «Закрыть панель».
+    Вызывается ярлыком «Панель Claude Code» и командой claude-panel.
+
+    Порядок:
+      1. если на порту висит старая версия панели — вытесняем её и ждём,
+         пока порт освободится;
+      2. поднимаем новый сервер и ждём, пока он ответит маркером версии;
+      3. открываем страницу.
+
+    Токена доступа нет намеренно: сервер слушает только 127.0.0.1, а любой
+    процесс твоего пользователя и так имеет доступ к файлам в ~/.claude.
+    Токен в URL жил в истории браузера и расходился с серверным — панель
+    отвечала «неверный токен» при правильном адресе.
 
 .EXAMPLE
     .\open-panel.ps1
     .\open-panel.ps1 -Port 9000
+    .\open-panel.ps1 -Profile deepseek
 #>
 
 [CmdletBinding()]
@@ -23,34 +32,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$PanelDir    = $PSScriptRoot
-$ServerPath  = Join-Path $PanelDir 'server.ps1'
-$HomeProfile = Join-Path $env:USERPROFILE '.claude\cc-home.json'
-
-function Get-SavedToken {
-    <# Только читает токен. Создаёт его сервер — так токен всегда один
-       и никогда не расходится между двумя процессами. #>
-    if (Test-Path -LiteralPath $HomeProfile) {
-        try { return [string]((Get-Content -LiteralPath $HomeProfile -Raw -Encoding UTF8 | ConvertFrom-Json).token) } catch { }
-    }
-    return ''
-}
-
-function Test-PanelAlive {
-    param([int]$Port)
-
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
-        if (-not $iar.AsyncWaitHandle.WaitOne(800)) { return $false }
-        $client.EndConnect($iar)
-        return $true
-    } catch {
-        return $false
-    } finally {
-        try { $client.Close() } catch { }
-    }
-}
+$PanelDir   = $PSScriptRoot
+$ServerPath = Join-Path $PanelDir 'server.ps1'
 
 function Get-PortOwner {
     <# Кто слушает порт. #>
@@ -62,30 +45,8 @@ function Get-PortOwner {
     return 0
 }
 
-function Test-PanelServer {
-    <# 'ours' — на порту наша панель; 'foreign' — другая программа; 'none' — никого. #>
-    param([int]$Port, [string]$Token)
-
-    try {
-        $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$Port/api/state")
-        $req.Method = 'GET'
-        $req.Timeout = 2500
-        if ($Token) { $req.Headers.Add('x-panel-token', $Token) }
-        $resp = $req.GetResponse()
-        $marker = ''
-        try { $marker = [string]$resp.Headers['x-panel'] } catch { }
-        $resp.Close()
-        if ($marker -eq 'claude-code-panel') { return 'ours' }
-        return 'foreign'
-    } catch {
-        $ex = $_.Exception
-        if ($ex.Response -and $ex.Response.StatusCode -eq 403) { return 'ours' }
-        return 'none'
-    }
-}
-
 function Stop-PanelServer {
-    <# Останавливает ТОЛЬКО наш сервер панели: проверяем, что это powershell,
+    <# Останавливает ТОЛЬКО нашу панель: проверяем, что это powershell
        и в его командной строке наш server.ps1. Чужой процесс не трогаем. #>
     param([int]$Port)
 
@@ -99,6 +60,7 @@ function Stop-PanelServer {
     $isOurs  = ($proc.CommandLine -and $proc.CommandLine -match 'server\.ps1')
     if (-not ($isShell -and $isOurs)) {
         Write-Host ("Порт {0} занят процессом {1}, который не является панелью — не трогаю его." -f $Port, $proc.Name) -ForegroundColor Yellow
+        Write-Host ("Укажи другой порт: claude-panel.cmd -Port 9000") -ForegroundColor Yellow
         return $false
     }
 
@@ -106,51 +68,61 @@ function Stop-PanelServer {
     return $true
 }
 
-$token = Get-SavedToken
-$state = Test-PanelServer -Port $Port -Token $token
+function Wait-PanelReady {
+    <# 'ready' — наш сервер отвечает; 'old' — отвечает старая версия;
+       'none' — никто не отвечает. #>
+    param([int]$Port, [int]$TimeoutSec = 25)
 
-if ($state -eq 'ours') {
-    # Панель на порту уже работает, но с другим токеном — перезапускаем её,
-    # иначе браузер получит «неверный токен».
-    [void](Stop-PanelServer -Port $Port)
-    Start-Sleep -Milliseconds 700
-    $state = 'none'
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$Port/api/state")
+            $req.Method = 'GET'
+            $req.Timeout = 2000
+            $resp = $req.GetResponse()
+            $marker = ''
+            try { $marker = [string]$resp.Headers['x-panel-version'] } catch { }
+            $resp.Close()
+            if ($marker -eq '2') { return 'ready' }
+            return 'old'
+        } catch {
+            $ex = $_.Exception
+            if ($ex.Response -and $ex.Response.StatusCode -eq 403) { return 'old' }
+            Start-Sleep -Milliseconds 300
+        }
+    }
+    return 'none'
 }
 
-if ($state -eq 'foreign') {
-    Write-Host ("Порт {0} занят другой программой — панель не может подняться." -f $Port) -ForegroundColor Yellow
-    Write-Host 'Укажи другой порт: claude-panel.cmd -Port 9000' -ForegroundColor Yellow
-    exit 1
-}
-
-if ($state -eq 'none') {
-    # Поднимаем сервер скрыто: консольного окна видеть не должно.
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-        '-File', $ServerPath, '-Port', $Port, '-NoBrowser', '-IdleMinutes', $IdleMinutes
-    ) | Out-Null
-
-    for ($i = 0; $i -lt 40; $i++) {
-        Start-Sleep -Milliseconds 300
-        if (Test-PanelServer -Port $Port -Token (Get-SavedToken) -ne 'none') { break }
+# 1. Вытесняем старую панель, если она висит на порту.
+if ((Get-PortOwner -Port $Port) -gt 0) {
+    if (Stop-PanelServer -Port $Port) {
+        for ($i = 0; $i -lt 30; $i++) {
+            if ((Get-PortOwner -Port $Port) -le 0) { break }
+            Start-Sleep -Milliseconds 250
+        }
     }
 }
 
-# Токен читаем после старта сервера: сервер его и создал, и записал.
-$token = ''
-for ($i = 0; $i -lt 20; $i++) {
-    $token = Get-SavedToken
-    if ($token) { break }
-    Start-Sleep -Milliseconds 200
-}
-if (-not $token) {
-    Write-Host 'Не удалось получить токен доступа к панели.' -ForegroundColor Red
+# 2. Поднимаем сервер и ждём его.
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', $ServerPath, '-Port', $Port, '-NoBrowser', '-IdleMinutes', $IdleMinutes
+) | Out-Null
+
+$status = Wait-PanelReady -Port $Port
+if ($status -ne 'ready') {
+    Write-Host 'Панель управления не поднялась.' -ForegroundColor Red
+    if ($status -eq 'old') {
+        Write-Host 'На порту отвечает старая версия панели — переустанови установщик.' -ForegroundColor Red
+    } else {
+        Write-Host 'Проверь, свободен ли порт и запускается ли сервер.' -ForegroundColor Red
+    }
     exit 1
 }
 
-# Токен в адресе больше не нужен: сервер отдаёт страницу с cookie.
-# Адрес короткий и его можно спокойно добавить в закладки.
+# 3. Открываем страницу. Адрес короткий — его можно держать в закладках.
 $url = "http://127.0.0.1:$Port/"
 if ($Profile) { $url += "?profile=$Profile" }
 

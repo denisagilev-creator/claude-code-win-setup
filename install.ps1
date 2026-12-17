@@ -1701,20 +1701,23 @@ function Get-InstallPlan {
 
     $plan = [ordered]@{}
 
+    $installerOk = ($null -ne $Diag.Installer -and $Diag.Installer.Ok)
+    $installerDetail = $(if ($null -ne $Diag.Installer) { $Diag.Installer.Detail } else { 'не проверялось' })
+
     if ($Diag.ClaudeCode.Found) {
         $line = "уже установлен ($($Diag.ClaudeCode.Method))"
         if ($Diag.ClaudeCode.Method -eq 'npm' -and $Diag.ClaudeCode.NpmBinaryBroken) {
             $line += ' — вместо бинарника заглушка, восстановлю'
         }
         $plan.ClaudeCode = $line
-    } elseif ($Diag.Installer.Ok) {
+    } elseif ($installerOk) {
         $plan.ClaudeCode = 'нативный установщик (bootstrap.ps1)'
     } elseif ($Diag.Tools.winget) {
-        $plan.ClaudeCode = "winget (нативный установщик недоступен: $($Diag.Installer.Detail))"
+        $plan.ClaudeCode = "winget (нативный установщик недоступен: $installerDetail)"
     } elseif ($Diag.Tools.npm) {
-        $plan.ClaudeCode = "npm (нативный установщик недоступен: $($Diag.Installer.Detail))"
+        $plan.ClaudeCode = "npm (нативный установщик недоступен: $installerDetail)"
     } else {
-        $plan.ClaudeCode = "НЕЧЕГО УСТАНОВИТЬ: нет ни winget, ни npm, и установщик недоступен ($($Diag.Installer.Detail))"
+        $plan.ClaudeCode = "НЕЧЕГО УСТАНОВИТЬ: нет ни winget, ни npm, и установщик недоступен ($installerDetail)"
     }
 
     $plan.Profile = $(if ($Diag.ExecutionPolicy.ProfileLoads) {
@@ -1994,7 +1997,10 @@ function Invoke-Setup {
     }
 
     # 1a. Диагностика окружения: короткая сводка и подстройка под нюансы.
-    $diag = Get-SystemDiagnostics -IncludeNetwork
+    #     Сетевые проверки провайдеров — только в режиме -Doctor: при установке
+    #     они заметно замедляли процесс.
+    $diag = Get-SystemDiagnostics
+    $diag | Add-Member -NotePropertyName Installer -NotePropertyValue (Test-InstallerAvailability) -Force
     Write-Note ("Окружение: {0} {1} · PowerShell {2} · политика {3} · {4}" -f `
                 $diag.System.Name, $diag.System.Arch, $diag.PowerShell.Version, `
                 $diag.ExecutionPolicy.Effective, $diag.ClaudeCode.Method)

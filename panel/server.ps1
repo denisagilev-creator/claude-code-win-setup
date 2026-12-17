@@ -442,24 +442,10 @@ function Invoke-PanelRequest {
         return
     }
 
-    # 3. Доступ: cookie (ставится при открытии страницы) или заголовок.
-    #    Токен в URL больше не нужен — он жил в истории браузера и расходился
-    #    с тем, что ждал API.
-    $current = Get-PanelToken
-    $given = ''
-    if ($Request.Headers.ContainsKey('cookie')) {
-        foreach ($part in ($Request.Headers['cookie'] -split ';')) {
-            $kv = $part.Trim() -split '=', 2
-            if ($kv.Count -eq 2 -and $kv[0] -eq 'ccpanel') { $given = $kv[1] }
-        }
-    }
-    if (-not $given -and $Request.Headers.ContainsKey('x-panel-token')) {
-        $given = $Request.Headers['x-panel-token']
-    }
-    if ($path -ne '/' -and $given -ne $current) {
-        Send-HttpResponse -Stream $Request.Stream -Status 403 -Body (ConvertTo-JsonBytes 'Нет доступа: неверный токен.')
-        return
-    }
+    # 3. Доступа по токену нет: сервер слушает только 127.0.0.1, и любой
+    #    процесс твоего пользования и так имеет доступ к файлам в ~/.claude.
+    #    Токен в URL жил в истории браузера и расходился с серверным — из-за
+    #    этого панель отвечала «неверный токен» при правильном адресе.
 
     # Страница: отдаём её с cookie, в которой токен доступа. Cookie HttpOnly и
     # SameSite=Strict — из чужого сайта её не прочитать и не передать.
@@ -470,8 +456,7 @@ function Invoke-PanelRequest {
             return
         }
         Send-HttpResponse -Stream $Request.Stream -Status 200 -ContentType 'text/html; charset=utf-8' `
-                          -Body ([System.IO.File]::ReadAllBytes($indexPath)) `
-                          -Headers @{ 'Set-Cookie' = "ccpanel=$(Get-PanelToken); HttpOnly; SameSite=Strict; Path=/" }
+                          -Body ([System.IO.File]::ReadAllBytes($indexPath))
         return
     }
 
@@ -479,8 +464,9 @@ function Invoke-PanelRequest {
     if ($path -eq '/api/state' -and $Request.Method -eq 'GET') {
         $state = Get-InstallState
         $state | Add-Member -NotePropertyName profiles -NotePropertyValue @(Get-ProfileSlugs) -Force
+        $state | Add-Member -NotePropertyName panelVersion -NotePropertyValue '2' -Force
         Send-HttpResponse -Stream $Request.Stream -Body (ConvertTo-JsonBytes $state) `
-                          -Headers @{ 'x-panel' = 'claude-code-panel' }
+                          -Headers @{ 'x-panel' = 'claude-code-panel'; 'x-panel-version' = '2' }
         return
     }
 
