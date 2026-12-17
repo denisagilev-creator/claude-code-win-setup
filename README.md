@@ -54,7 +54,8 @@ You answer three questions; everything else is handled automatically:
 |---|---|
 | **Reads the system first** | Windows version and bitness, PowerShell version, execution policy, admin rights, missing aliases, free disk space, where the profile really lives — and adapts: warns that the profile will not load under `Restricted`, offers to switch the policy, picks the right install path |
 | **Installs Claude Code** | native installer → winget → npm (with Node.js) — whichever works on your network |
-| **Repairs a broken npm install** | if npm skipped its postinstall, the placeholder is detected and the real binary is restored |
+| **Repairs a broken npm install** | if npm skipped its postinstall, the real binary (295 MB) is copied out of the platform npm package — no third-party code is executed |
+| **Says what it is about to do** | a short plan before the questions: which install path it will take, whether the PowerShell profile will load, where the key will live |
 | **Adds the folder to PATH** | so `claude-ai` works in any new terminal |
 | **Creates launchers** | `claude-ai.cmd` and `claude-<profile>.cmd` in `~/.claude/bin` — these work even where the execution policy forbids running `.ps1` |
 | **Creates desktop shortcuts** | *Claude Code* and *Control panel* |
