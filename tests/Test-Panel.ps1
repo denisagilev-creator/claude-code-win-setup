@@ -75,12 +75,13 @@ function Test-PanelListening {
 }
 
 function Invoke-Panel {
-    param([string]$Url, [string]$Method = 'GET', [string]$Body = '', [string]$Token = '')
+    param([string]$Url, [string]$Method = 'GET', [string]$Body = '', [string]$Token = '', [string]$Cookie = '')
 
     $request = [System.Net.WebRequest]::Create($Url)
     $request.Method = $Method
     $request.Timeout = 20000
-    if ($Token) { $request.Headers.Add('x-panel-token', $Token) }
+    if ($Token)  { $request.Headers.Add('x-panel-token', $Token) }
+    if ($Cookie) { $request.Headers.Add('Cookie', $Cookie) }
     if ($Body) {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
         $request.ContentLength = $bytes.Length
@@ -95,18 +96,22 @@ function Invoke-Panel {
         $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [System.Text.Encoding]::UTF8)
         $text = $reader.ReadToEnd()
         $reader.Close()
+        $headers = @{}
+        foreach ($key in $response.Headers.AllKeys) { $headers[$key] = $response.Headers[$key] }
         $code = [int]$response.StatusCode
         $response.Close()
-        return [pscustomobject]@{ Status = $code; Body = $text }
+        return [pscustomobject]@{ Status = $code; Body = $text; Headers = $headers }
     } catch [System.Net.WebException] {
         $resp = $_.Exception.Response
         if (-not $resp) { throw }
         $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
         $text = $reader.ReadToEnd()
         $reader.Close()
+        $headers = @{}
+        foreach ($key in $resp.Headers.AllKeys) { $headers[$key] = $resp.Headers[$key] }
         $code = [int]$resp.StatusCode
         $resp.Close()
-        return [pscustomobject]@{ Status = $code; Body = $text }
+        return [pscustomobject]@{ Status = $code; Body = $text; Headers = $headers }
     }
 }
 
@@ -165,6 +170,17 @@ try {
         $page = Invoke-Panel -Url "http://127.0.0.1:$port/"
         Assert-Equal 200 $page.Status 'страница панели отдаётся'
         Assert-True ($page.Body -match 'Claude Code') 'страница содержит интерфейс панели'
+
+        # Страница выдаёт cookie с токеном: по ней API работает без токена
+        # в адресе. Раньше токен жил в URL и расходился с серверным — панель
+        # отвечала «неверный токен» при правильном адресе.
+        $cookie = ''
+        if ($page.Headers -and $page.Headers['Set-Cookie']) { $cookie = ($page.Headers['Set-Cookie'] -split ';')[0] }
+        Assert-True ([bool]$cookie) 'страница выдаёт cookie с токеном'
+        if ($cookie) {
+            $byCookie = Invoke-Panel -Url "http://127.0.0.1:$port/api/state" -Cookie $cookie
+            Assert-Equal 200 $byCookie.Status 'API принимает запрос по cookie из страницы'
+        }
 
         # --- состояние --------------------------------------------------------
         $state = Invoke-Panel -Url "http://127.0.0.1:$port/api/state" -Token $token

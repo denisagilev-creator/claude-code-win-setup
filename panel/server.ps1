@@ -74,11 +74,20 @@ if (Test-Path -LiteralPath $InstallerPath) {
 # ---------------------------------------------------------------------------
 
 function Get-PanelToken {
-    <# Токен доступа к панели: генерируется один раз и хранится в ~/.claude. #>
+    <# Токен доступа к панели.
+
+       Кэшируется на весь срок жизни сервера. Раньше, если файл читался не как
+       ожидалось, токен генерировался заново на каждый запрос — и токен в адресе
+       страницы никогда не совпадал с тем, который ждал API. #>
+    if ($script:PanelToken) { return $script:PanelToken }
+
     if (Test-Path -LiteralPath $HomeProfile) {
         try {
             $saved = Get-Content -LiteralPath $HomeProfile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($saved.token) { return [string]$saved.token }
+            if ($saved.token) {
+                $script:PanelToken = [string]$saved.token
+                return $script:PanelToken
+            }
         } catch { }
     }
     $bytes = New-Object byte[] 16
@@ -86,8 +95,14 @@ function Get-PanelToken {
     $token = [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 
     $dir = Split-Path -Parent $HomeProfile
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    @{ token = $token } | ConvertTo-Json | Set-Content -LiteralPath $HomeProfile -Encoding UTF8
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        @{ token = $token } | ConvertTo-Json | Set-Content -LiteralPath $HomeProfile -Encoding UTF8
+    } catch {
+        Write-Warn "Не удалось сохранить токен в $HomeProfile : $($_.Exception.Message)"
+    }
+
+    $script:PanelToken = $token
     return $token
 }
 
@@ -427,19 +442,27 @@ function Invoke-PanelRequest {
         return
     }
 
-    # 3. Токен — только заголовком: в URL он попал бы в историю и логи.
-    #    И всегда читаем его заново из файла: если файл перезаписали, сервер
-    #    обязан подхватить новое значение, иначе панель откроется со «старым»
-    #    токеном и скажет «неверный токен».
-    $given = ''
-    if ($Request.Headers.ContainsKey('x-panel-token')) { $given = $Request.Headers['x-panel-token'] }
+    # 3. Доступ: cookie (ставится при открытии страницы) или заголовок.
+    #    Токен в URL больше не нужен — он жил в истории браузера и расходился
+    #    с тем, что ждал API.
     $current = Get-PanelToken
+    $given = ''
+    if ($Request.Headers.ContainsKey('cookie')) {
+        foreach ($part in ($Request.Headers['cookie'] -split ';')) {
+            $kv = $part.Trim() -split '=', 2
+            if ($kv.Count -eq 2 -and $kv[0] -eq 'ccpanel') { $given = $kv[1] }
+        }
+    }
+    if (-not $given -and $Request.Headers.ContainsKey('x-panel-token')) {
+        $given = $Request.Headers['x-panel-token']
+    }
     if ($path -ne '/' -and $given -ne $current) {
         Send-HttpResponse -Stream $Request.Stream -Status 403 -Body (ConvertTo-JsonBytes 'Нет доступа: неверный токен.')
         return
     }
 
-    # Страница
+    # Страница: отдаём её с cookie, в которой токен доступа. Cookie HttpOnly и
+    # SameSite=Strict — из чужого сайта её не прочитать и не передать.
     if ($path -eq '/' -and $Request.Method -eq 'GET') {
         $indexPath = Join-Path $PanelDir 'index.html'
         if (-not (Test-Path -LiteralPath $indexPath)) {
@@ -447,7 +470,8 @@ function Invoke-PanelRequest {
             return
         }
         Send-HttpResponse -Stream $Request.Stream -Status 200 -ContentType 'text/html; charset=utf-8' `
-                          -Body ([System.IO.File]::ReadAllBytes($indexPath))
+                          -Body ([System.IO.File]::ReadAllBytes($indexPath)) `
+                          -Headers @{ 'Set-Cookie' = "ccpanel=$(Get-PanelToken); HttpOnly; SameSite=Strict; Path=/" }
         return
     }
 

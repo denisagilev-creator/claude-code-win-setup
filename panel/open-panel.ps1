@@ -149,7 +149,9 @@ if (-not $token) {
     exit 1
 }
 
-$url = "http://127.0.0.1:$Port/?t=$token"
-if ($Profile) { $url += "&profile=$Profile" }
+# Токен в адресе больше не нужен: сервер отдаёт страницу с cookie.
+# Адрес короткий и его можно спокойно добавить в закладки.
+$url = "http://127.0.0.1:$Port/"
+if ($Profile) { $url += "?profile=$Profile" }
 
 Start-Process $url | Out-Null
