@@ -428,9 +428,13 @@ function Invoke-PanelRequest {
     }
 
     # 3. Токен — только заголовком: в URL он попал бы в историю и логи.
+    #    И всегда читаем его заново из файла: если файл перезаписали, сервер
+    #    обязан подхватить новое значение, иначе панель откроется со «старым»
+    #    токеном и скажет «неверный токен».
     $given = ''
     if ($Request.Headers.ContainsKey('x-panel-token')) { $given = $Request.Headers['x-panel-token'] }
-    if ($path -ne '/' -and $given -ne $Token) {
+    $current = Get-PanelToken
+    if ($path -ne '/' -and $given -ne $current) {
         Send-HttpResponse -Stream $Request.Stream -Status 403 -Body (ConvertTo-JsonBytes 'Нет доступа: неверный токен.')
         return
     }
@@ -451,7 +455,8 @@ function Invoke-PanelRequest {
     if ($path -eq '/api/state' -and $Request.Method -eq 'GET') {
         $state = Get-InstallState
         $state | Add-Member -NotePropertyName profiles -NotePropertyValue @(Get-ProfileSlugs) -Force
-        Send-HttpResponse -Stream $Request.Stream -Body (ConvertTo-JsonBytes $state)
+        Send-HttpResponse -Stream $Request.Stream -Body (ConvertTo-JsonBytes $state) `
+                          -Headers @{ 'x-panel' = 'claude-code-panel' }
         return
     }
 
