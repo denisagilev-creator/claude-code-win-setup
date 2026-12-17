@@ -1344,6 +1344,8 @@ function Get-NpmClaudeCodeInfo {
         Root          = ''
         BinaryPath    = ''
         BinarySizeMB  = 0
+        PlatformPath  = ''
+        PlatformSizeMB = 0
         Broken        = $false
         PackageFound  = $false
     }
@@ -1368,6 +1370,16 @@ function Get-NpmClaudeCodeInfo {
     } else {
         $info.Broken = $true
     }
+
+    # Настоящий бинарник лежит в отдельном платформенном пакете.
+    foreach ($name in '@anthropic-ai\claude-code-win32-x64', '@anthropic-ai\claude-code-win32-arm64') {
+        $dir = Join-Path $npmRoot $name
+        if (Test-Path -LiteralPath (Join-Path $dir 'claude.exe')) {
+            $info.PlatformPath   = Join-Path $dir 'claude.exe'
+            $info.PlatformSizeMB = [math]::Round((Get-Item -LiteralPath $info.PlatformPath).Length / 1MB, 2)
+            break
+        }
+    }
     return $info
 }
 
@@ -1381,9 +1393,12 @@ function Test-NpmClaudeCodeBroken {
 }
 
 function Repair-NpmClaudeCode {
-    <# Запускает install.cjs из установленного npm-пакета: он копирует
-       нативный бинарник на место заглушки. Вызывается только после согласия
-       пользователя. #>
+    <# Восстанавливает нативный бинарник Claude Code в npm-пакете.
+
+       Никакой сторонний код не выполняется: платформенный пакет
+       (@anthropic-ai/claude-code-win32-x64) кладёт настоящий claude.exe (295 МБ)
+       в node_modules, мы просто копируем его на место 1-килобайтной заглушки
+       в bin\. #>
 
     $npm = Get-ToolCommand -Name 'npm'
     if (-not $npm) { return $false }
@@ -1391,25 +1406,33 @@ function Repair-NpmClaudeCode {
     $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
     if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
     $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
+    if (-not $npmRoot) { return $false }
 
-    $pkgScript = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
-    if (-not (Test-Path -LiteralPath $pkgScript)) { return $false }
-
-    $node = Get-ToolCommand -Name 'node'
-    if (-not $node) {
-        Write-Warn 'Node.js не найден — нативный бинарник Claude Code из npm не восстановить.'
-        return $false
+    # 1. Находим платформенный пакет с настоящим бинарником.
+    $platformPkg = $null
+    foreach ($name in '@anthropic-ai\claude-code-win32-x64', '@anthropic-ai\claude-code-win32-arm64') {
+        $dir = Join-Path $npmRoot $name
+        if (Test-Path -LiteralPath $dir) { $platformPkg = $dir; break }
     }
 
-    Write-Step 'Восстанавливаю нативный бинарник Claude Code…'
-    $res = Invoke-Native -Exe $node -Arguments @($pkgScript)
-    if ($res.ExitCode -ne 0) {
-        Write-Warn 'Не удалось выполнить install.cjs:'
-        ($res.Output | Select-Object -Last 5) | ForEach-Object { Write-Note "  $_" }
-        return $false
+    # 2. Его нет — ставим явно (это обычный npm install, без запуска скриптов пакета).
+    if (-not $platformPkg) {
+        [void](Invoke-Native -Exe $npm -Arguments @('install', '-g', '@anthropic-ai/claude-code-win32-x64'))
+        $platformPkg = Join-Path $npmRoot '@anthropic-ai\claude-code-win32-x64'
+        if (-not (Test-Path -LiteralPath $platformPkg)) { return $false }
     }
-    Write-Ok 'Нативный бинарник восстановлен.'
-    return $true
+
+    $source = Join-Path $platformPkg 'claude.exe'
+    if (-not (Test-Path -LiteralPath $source)) { return $false }
+    if ((Get-Item -LiteralPath $source).Length -lt 10MB) { return $false }
+
+    # 3. Копируем настоящий бинарник на место заглушки.
+    $target    = Join-Path $npmRoot '@anthropic-ai\claude-code\bin\claude.exe'
+    $targetDir = Split-Path -Parent $target
+    if (-not (Test-Path -LiteralPath $targetDir)) { New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }
+    Copy-Item -LiteralPath $source -Destination $target -Force
+
+    return (Test-Path -LiteralPath $target)
 }
 
 function New-Shortcut {
@@ -2020,13 +2043,13 @@ function Invoke-Setup {
         Ensure-PathEntry -Directory (Split-Path -Parent $claude)
     }
 
-    # npm мог не выполнить postinstall — тогда вместо бинарника заглушка,
-    # и claude работает только в режиме --print. Восстанавливаем сами:
-    # install.cjs — штатный скрипт того же пакета, который пользователь и так
-    # поставил через npm.
+    # npm мог пропустить postinstall — тогда вместо бинарника заглушка,
+    # и claude работает только в режиме --print. Восстанавливаем сами: копируем
+    # настоящий бинарник из платформенного npm-пакета (295 МБ) на место
+    # заглушки. Сторонний код при этом не выполняется.
     if ($claude -and $claude -like '*\npm\claude.cmd') {
         if (Test-NpmClaudeCodeBroken) {
-            Write-Note 'npm не выполнил postinstall: вместо настоящего бинарника стоит заглушка — восстанавливаю.'
+            Write-Note 'npm пропустил postinstall: вместо настоящего бинарника стоит заглушка — восстанавливаю.'
             if (Repair-NpmClaudeCode) {
                 Write-Ok 'Бинарник Claude Code восстановлен.'
             } else {
