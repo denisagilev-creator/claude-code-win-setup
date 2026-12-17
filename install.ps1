@@ -595,9 +595,15 @@ function Get-ClaudeCommand {
 
 function Test-IsPowerShellScript {
     <# Проверяет, что скачанное — именно PowerShell, а не HTML-страница.
-       Без этой проверки установщик однажды выполнил HTML как код. #>
-    param([string]$Content)
+       Без этой проверки установщик однажды выполнил HTML как код.
+       Параметр без типа: массив байт должен дойти до проверки как есть. #>
+    param($Content)
 
+    # Ответ с application/octet-stream приходит массивом байт — декодируем.
+    if ($Content -is [byte[]]) {
+        $Content = [System.Text.Encoding]::UTF8.GetString($Content)
+    }
+    if (-not ($Content -is [string])) { return $false }
     if ([string]::IsNullOrWhiteSpace($Content)) { return $false }
 
     $head = $Content.Substring(0, [Math]::Min(500, $Content.Length))
@@ -1331,25 +1337,47 @@ start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File
     Write-Ok "Запускатели .cmd: $binDir (работают при любой политике выполнения)"
 }
 
+function Get-NpmClaudeCodeInfo {
+    <# Состояние нативного бинарника внутри npm-пакета Claude Code.
+       Заглушка — около 1 КБ, настоящий бинарник — сотни мегабайт. #>
+    $info = [pscustomobject]@{
+        Root          = ''
+        BinaryPath    = ''
+        BinarySizeMB  = 0
+        Broken        = $false
+        PackageFound  = $false
+    }
+
+    $npm = Get-ToolCommand -Name 'npm'
+    if (-not $npm) { return $info }
+
+    $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
+    if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $info }
+    $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
+    if (-not $npmRoot) { return $info }
+    $info.Root = $npmRoot
+
+    $pkgDir = Join-Path $npmRoot '@anthropic-ai\claude-code'
+    $info.PackageFound = (Test-Path -LiteralPath $pkgDir)
+
+    $bin = Join-Path $pkgDir 'bin\claude.exe'
+    if (Test-Path -LiteralPath $bin) {
+        $info.BinaryPath   = $bin
+        $info.BinarySizeMB = [math]::Round((Get-Item -LiteralPath $bin).Length / 1MB, 2)
+        $info.Broken       = ($info.BinarySizeMB -lt 10)
+    } else {
+        $info.Broken = $true
+    }
+    return $info
+}
+
 function Test-NpmClaudeCodeBroken {
     <# npm 11 может не выполнить postinstall (новая политика allowScripts).
        Тогда в пакете остаётся 1-килобайтная заглушка вместо настоящего
        бинарника, и claude умеет только --print. Возвращает $true, если так. #>
-
-    $npm = Get-ToolCommand -Name 'npm'
-    if (-not $npm) { return $false }
-
-    $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
-    if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
-    $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
-
-    $pkgBin    = Join-Path $npmRoot '@anthropic-ai\claude-code\bin\claude.exe'
-    $pkgScript = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
-    if (-not (Test-Path -LiteralPath $pkgScript)) { return $false }
-
-    # Настоящий бинарник — сотни мегабайт; заглушка — килобайт.
-    if (-not (Test-Path -LiteralPath $pkgBin)) { return $true }
-    return ((Get-Item -LiteralPath $pkgBin).Length -lt 10MB)
+    $info = Get-NpmClaudeCodeInfo
+    if (-not $info.PackageFound) { return $false }
+    return [bool]$info.Broken
 }
 
 function Repair-NpmClaudeCode {
@@ -1611,6 +1639,76 @@ function Get-ToolCommand {
     return $null
 }
 
+function Test-InstallerAvailability {
+    <# Доступен ли НАСТОЯЩИЙ установщик Claude Code (а не просто хост).
+       Хост может отвечать 200, а сам файл — отдавать 403 (гео-блокировка). #>
+    foreach ($uri in @($script:InstallUri, $script:BootstrapUri)) {
+        try {
+            $resp = Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 12
+            if (Test-IsPowerShellScript -Content $resp.Content) {
+                return [pscustomobject]@{ Ok = $true; Uri = $uri; Detail = 'файл установщика отдаётся' }
+            }
+            return [pscustomobject]@{ Ok = $false; Uri = $uri; Detail = 'по адресу отдаётся не скрипт' }
+        } catch {
+            $status = Get-HttpStatus -Exception $_.Exception
+            $detail = if ($status -gt 0) { "сервер ответил $status" } else { 'нет связи' }
+            $last = $detail
+        }
+    }
+    return [pscustomobject]@{ Ok = $false; Uri = ''; Detail = $last }
+}
+
+function Get-InstallPlan {
+    <# Что установщик собирается сделать — с учётом того, что показала
+       диагностика. Печатается ДО вопросов: человек видит план и понимает,
+       что будет происходить. #>
+    param([Parameter(Mandatory)]$Diag)
+
+    $plan = [ordered]@{}
+
+    if ($Diag.ClaudeCode.Found) {
+        $line = "уже установлен ($($Diag.ClaudeCode.Method))"
+        if ($Diag.ClaudeCode.Method -eq 'npm' -and $Diag.ClaudeCode.NpmBinaryBroken) {
+            $line += ' — вместо бинарника заглушка, восстановлю'
+        }
+        $plan.ClaudeCode = $line
+    } elseif ($Diag.Installer.Ok) {
+        $plan.ClaudeCode = 'нативный установщик (bootstrap.ps1)'
+    } elseif ($Diag.Tools.winget) {
+        $plan.ClaudeCode = "winget (нативный установщик недоступен: $($Diag.Installer.Detail))"
+    } elseif ($Diag.Tools.npm) {
+        $plan.ClaudeCode = "npm (нативный установщик недоступен: $($Diag.Installer.Detail))"
+    } else {
+        $plan.ClaudeCode = "НЕЧЕГО УСТАНОВИТЬ: нет ни winget, ни npm, и установщик недоступен ($($Diag.Installer.Detail))"
+    }
+
+    $plan.Profile = $(if ($Diag.ExecutionPolicy.ProfileLoads) {
+        'функции claude-* появятся в профиле PowerShell'
+    } else {
+        "профиль НЕ загрузится (политика $($Diag.ExecutionPolicy.Effective)) — команды через .cmd и ярлыки"
+    })
+    $plan.Launchers = 'claude-ai.cmd и claude-<профиль>.cmd в ~/.claude/bin (+ в PATH)'
+    $plan.Key        = 'cc-<профиль>.env, доступ закрыт на текущего пользователя'
+    $plan.Config     = 'settings.<профиль>.json, основной settings.json не трогаем'
+    $plan.Panel      = 'панель в браузере на 127.0.0.1'
+
+    return [pscustomobject]$plan
+}
+
+function Show-InstallPlan {
+    param([Parameter(Mandatory)]$Plan)
+
+    Write-Host ''
+    Write-Host '  План установки' -ForegroundColor White
+    Write-Host '  ─────────────' -ForegroundColor DarkGray
+    $width = 0
+    foreach ($k in $Plan.PSObject.Properties.Name) { if ($k.Length -gt $width) { $width = $k.Length } }
+    foreach ($k in $Plan.PSObject.Properties.Name) {
+        Write-Host ("  {0} : {1}" -f $k.PadRight($width + 2), $Plan.$k) -ForegroundColor Gray
+    }
+    Write-Host ''
+}
+
 function Test-UrlReachability {
     <# Достучались до хоста или нет. 403/401 — значит ДОСТУЧЕН (значит, ответ
        придёт, просто с отказом по правам). Ноль — сеть недоступна. #>
@@ -1677,6 +1775,7 @@ function Get-SystemDiagnostics {
     $cli = Get-ClaudeCommand
     $version = ''
     if ($cli) { try { $version = [string](& $cli --version 2>$null | Select-Object -First 1) } catch { } }
+    $npmInfo = Get-NpmClaudeCodeInfo
     $d.ClaudeCode = [pscustomobject]@{
         Found            = [bool]$cli
         Path             = [string]$cli
@@ -1685,7 +1784,9 @@ function Get-SystemDiagnostics {
                             elseif ($cli -like '*\npm\claude.cmd') { 'npm' }
                             elseif ($cli -like '*WinGet*') { 'winget' }
                             else { 'нативный установщик' })
-        NpmBinaryBroken  = $(if ($cli -and $cli -like '*\npm\claude.cmd') { Test-NpmClaudeCodeBroken } else { $false })
+        NpmBinaryBroken  = [bool]$npmInfo.Broken
+        NpmBinarySizeMB  = $npmInfo.BinarySizeMB
+        NpmBinaryPath    = $npmInfo.BinaryPath
     }
 
     $docs = [Environment]::GetFolderPath('MyDocuments')
@@ -1696,7 +1797,7 @@ function Get-SystemDiagnostics {
         UserProfile          = $env:USERPROFILE
         ClaudeDir           = $script:ClaudeDir
         ProfilePath         = (Get-ShellProfilePath)
-        DocumentsRedirected = ($docs -notlike "$env:USERPROFILE*")
+        DocumentsRedirected = (($docs -like '*OneDrive*') -or ($docs -notlike "$env:USERPROFILE*"))
         FreeSpaceGB         = $free
         ConsoleOutputEncoding = [Console]::OutputEncoding.WebName
         ConsoleCodePage     = [string]((chcp) -replace '.*?:\s*', '')
@@ -1704,12 +1805,14 @@ function Get-SystemDiagnostics {
     }
 
     if ($IncludeNetwork) {
+        # Главное: доступен ли сам установщик (файл), а не просто хост.
+        $d.Installer = Test-InstallerAvailability
+
         $urls = @(
-            'https://claude.ai/install.ps1',
-            'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1',
             'https://registry.npmjs.org/',
             'https://api.deepseek.com/anthropic',
-            'https://openrouter.ai/api'
+            'https://openrouter.ai/api',
+            'https://routerai.com/api'
         )
         $net = [ordered]@{}
         foreach ($u in $urls) {
@@ -1738,8 +1841,12 @@ function Show-Diagnostics {
     Write-Host ("  Политика       : {0} (профиль {1})" -f $Diag.ExecutionPolicy.Effective, $(if ($Diag.ExecutionPolicy.ProfileLoads) { 'загрузится' } else { 'НЕ загрузится' })) -ForegroundColor $policyColor
 
     Write-Host ("  Claude Code    : {0} {1}" -f $Diag.ClaudeCode.Method, $Diag.ClaudeCode.Version) -ForegroundColor Gray
-    if ($Diag.ClaudeCode.NpmBinaryBroken) {
-        Write-Host '                  ⚠ бинарник npm — заглушка, будет восстановлен' -ForegroundColor Yellow
+    if ($Diag.ClaudeCode.Method -eq 'npm') {
+        if ($Diag.ClaudeCode.NpmBinaryBroken) {
+            Write-Host ("                  ⚠ бинарник npm — заглушка ({0} МБ вместо ~300), будет восстановлен" -f $Diag.ClaudeCode.NpmBinarySizeMB) -ForegroundColor Yellow
+        } elseif ($Diag.ClaudeCode.NpmBinarySizeMB -gt 0) {
+            Write-Host ("                  бинарник npm: {0} МБ" -f $Diag.ClaudeCode.NpmBinarySizeMB) -ForegroundColor DarkGray
+        }
     }
 
     $missing = @($Diag.Tools.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $_.Name })
@@ -1752,8 +1859,16 @@ function Show-Diagnostics {
 
     Write-Host ("  Документы     : {0}" -f $(if ($Diag.Environment.DocumentsRedirected) { 'перенаправлены (OneDrive и т.п.)' } else { 'обычная папка' })) -ForegroundColor Gray
     Write-Host ("  Место          : {0}" -f $Diag.Environment.UserProfile) -ForegroundColor Gray
-    Write-Host ("  Свободно      : {0} ГБ" -f $Diag.Environment.FreeSpaceGB) -ForegroundColor Gray
+    Write-Host ("  Свободно      : {0} ГБ" -f $Diag.Environment.FreeSpaceGB) -ForegroundColor $(if ($Diag.Environment.FreeSpaceGB -lt 2) { 'Yellow' } else { 'Gray' })
+    if ($Diag.Environment.FreeSpaceGB -lt 2) {
+        Write-Host '                  ⚠ мало места: Claude Code и Node.js нужно ~2 ГБ' -ForegroundColor Yellow
+    }
     Write-Host ("  Консоль       : {0} (кодовая страница {1})" -f $Diag.Environment.ConsoleOutputEncoding, $Diag.Environment.ConsoleCodePage.Trim()) -ForegroundColor Gray
+
+    if ($Diag.PSObject.Properties.Name -contains 'Installer') {
+        $ok = $Diag.Installer.Ok
+        Write-Host ("  Установщик    : {0}" -f $(if ($ok) { "доступен ($($Diag.Installer.Detail))" } else { "НЕДОСТУПЕН ($($Diag.Installer.Detail))" })) -ForegroundColor $(if ($ok) { 'Gray' } else { 'Yellow' })
+    }
 
     if ($Diag.PSObject.Properties.Name -contains 'Network') {
         Write-Host '  Сеть:' -ForegroundColor Gray
@@ -1762,6 +1877,10 @@ function Show-Diagnostics {
             if ($p.Value -like '*НЕДОСТУПЕН*') { $c = 'Yellow' }
             Write-Host ("    {0,-58} {1}" -f $p.Name, $p.Value) -ForegroundColor $c
         }
+    }
+
+    if ($Diag.PSObject.Properties.Name -contains 'Installer') {
+        Show-InstallPlan -Plan (Get-InstallPlan -Diag $Diag)
     }
     Write-Host ''
 }
@@ -1805,10 +1924,16 @@ function Invoke-Setup {
     }
 
     # 1a. Диагностика окружения: короткая сводка и подстройка под нюансы.
-    $diag = Get-SystemDiagnostics
+    $diag = Get-SystemDiagnostics -IncludeNetwork
     Write-Note ("Окружение: {0} {1} · PowerShell {2} · политика {3} · {4}" -f `
                 $diag.System.Name, $diag.System.Arch, $diag.PowerShell.Version, `
                 $diag.ExecutionPolicy.Effective, $diag.ClaudeCode.Method)
+
+    Show-InstallPlan -Plan (Get-InstallPlan -Diag $diag)
+
+    if ($diag.Environment.FreeSpaceGB -lt 2) {
+        Write-Warn ("Мало места: {0} ГБ, а Claude Code и Node.js нужно около 2 ГБ." -f $diag.Environment.FreeSpaceGB)
+    }
 
     if (-not $diag.ExecutionPolicy.ProfileLoads) {
         Write-Warn 'Политика выполнения PowerShell запрещает скрипты для твоей учётной записи.'
