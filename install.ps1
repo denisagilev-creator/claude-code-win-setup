@@ -1695,6 +1695,34 @@ function Get-InstallPlan {
     return [pscustomobject]$plan
 }
 
+function Get-Blockers {
+    <# Что реально мешает поставить. Пустой список — установка пройдёт. #>
+    param([Parameter(Mandatory)]$Diag)
+
+    $b = @()
+
+    if ($Diag.Environment.FreeSpaceGB -lt 2) {
+        $b += "Мало места: $($Diag.Environment.FreeSpaceGB) ГБ, а Claude Code и Node.js нужно около 2 ГБ"
+    }
+
+    $canInstall = $Diag.Installer.Ok -or $Diag.Tools.winget -or $Diag.Tools.npm
+    if (-not $canInstall) {
+        $b += 'Нечем ставить Claude Code: установщик недоступен, нет winget и нет npm'
+    } elseif (-not $Diag.Installer.Ok -and -not $Diag.Tools.winget -and -not $Diag.Tools.npm) {
+        $b += 'Установщик недоступен, но есть winget или npm — установка пойдёт через них'
+    }
+
+    if ($Diag.System.Arch -eq '32-бит') {
+        $b += 'Система 32-битная: нативного бинарника Claude Code для неё нет, только npm-путь'
+    }
+
+    if (-not $Diag.ExecutionPolicy.ProfileLoads) {
+        $b += "Политика $($Diag.ExecutionPolicy.Effective): профиль не загрузится — функции в нём не появятся (команды и ярлыки работают)"
+    }
+
+    return $b
+}
+
 function Show-InstallPlan {
     param([Parameter(Mandatory)]$Plan)
 
@@ -1880,6 +1908,13 @@ function Show-Diagnostics {
     }
 
     if ($Diag.PSObject.Properties.Name -contains 'Installer') {
+        $blockers = Get-Blockers -Diag $Diag
+        if ($blockers.Count -eq 0) {
+            Write-Host '  Препятствий нет — установка пройдёт.' -ForegroundColor Green
+        } else {
+            Write-Host '  Что мешает:' -ForegroundColor Yellow
+            foreach ($b in $blockers) { Write-Host ("    - {0}" -f $b) -ForegroundColor Yellow }
+        }
         Show-InstallPlan -Plan (Get-InstallPlan -Diag $Diag)
     }
     Write-Host ''

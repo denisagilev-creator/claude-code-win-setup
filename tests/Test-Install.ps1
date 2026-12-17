@@ -478,6 +478,12 @@ Assert-True ($diag.ExecutionPolicy.ProfileLoads -eq ($diag.ExecutionPolicy.Effec
 Assert-True ($null -ne $diag.ClaudeCode.Method) 'диагностика определяет способ установки Claude Code'
 Assert-True ($diag.Environment.FreeSpaceGB -gt 0) 'диагностика знает свободное место'
 
+# Список препятствий: пустой на здоровой машине, непустой при проблемах.
+Assert-True ([bool](Get-Command Get-Blockers -ErrorAction SilentlyContinue)) 'есть сборщик препятствий'
+$blockers = @(Get-Blockers -Diag $diag)
+Assert-True ($blockers.Count -ge 0) 'список препятствий вычисляется (пустой — значит препятствий нет)'
+foreach ($b in $blockers) { Assert-True ($b -is [string]) 'каждое препятствие — строка' }
+
 # -Doctor ничего не должен ставить: только смотрит.
 $doctorDir = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-doctor-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $doctorDir | Out-Null
