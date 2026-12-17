@@ -1327,7 +1327,7 @@ call "%~dp0claude-%%SLUG%%.cmd" %*
     $panelShim = @"
 @echo off
 REM Claude Code control panel.
-start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$cfgDir\panel\open-panel.ps1"
+start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$cfgDir\panel\open-panel.ps1" %*
 "@
     Set-FileContent -Path (Join-Path $binDir 'claude-panel.cmd') -Content $panelShim -Encoding 'ascii'
 
@@ -1594,7 +1594,8 @@ function Show-FinalInstructions {
         [Parameter(Mandatory)][string]$KeyPath,
         [Parameter(Mandatory)][string[]]$ProfilesUpdated,
         [string]$KeyStatus = '',
-        [switch]$HasPanel
+        [switch]$HasPanel,
+        [switch]$PanelOpened
     )
 
     Write-Host ''
@@ -1610,11 +1611,22 @@ function Show-FinalInstructions {
     Write-Note "Ключ      : $KeyPath"
     if ($KeyStatus) { Write-Note "Проверка  : $KeyStatus" }
     Write-Host ''
-    Write-Host '  Запуск:' -ForegroundColor White
-    Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
-    Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
     if ($HasPanel) {
-        Write-Host ("    " + 'claude-panel'.PadRight(23) + '# панель управления в браузере') -ForegroundColor Cyan
+        Write-Host '  Панель управления — главный вход:' -ForegroundColor White
+        Write-Host ("    " + 'claude-panel'.PadRight(23) + '# профили, модель, ключ, проверка и запуск') -ForegroundColor Cyan
+        if ($PanelOpened) {
+            Write-Host ''
+            Write-Host '  Панель уже открыта в браузере. Запусти Claude Code из неё —' -ForegroundColor Green
+            Write-Host '  кнопкой «Запустить Claude Code».' -ForegroundColor Green
+        }
+        Write-Host ''
+        Write-Host '  Можно и напрямую:' -ForegroundColor Gray
+        Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний профиль') -ForegroundColor DarkGray
+        Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor DarkGray
+    } else {
+        Write-Host '  Запуск:' -ForegroundColor White
+        Write-Host ("    " + 'claude-ai'.PadRight(23) + '# последний установленный профиль') -ForegroundColor Cyan
+        Write-Host ("    " + ("claude-{0}" -f $Catalog.Slug).PadRight(23) + '# конкретный профиль') -ForegroundColor Cyan
     }
     Write-Host ''
 
@@ -2184,34 +2196,23 @@ function Invoke-Setup {
         }
     }
 
-    # 11. Итоговая информация и пауза: человек читает, потом решает — запускать
-    #     Claude Code сейчас или выйти.
-    Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
-                          -ProfilesUpdated $profiles -KeyStatus $keyStatus -HasPanel:([bool]$panelBlock)
-
-    if ($NoLaunch -or $NonInteractive) { return 0 }
-
-    Write-Host ''
-    $decision = Wait-LaunchDecision
-
-    if ($decision -eq 'launch') {
+    # 11. Главный вход — панель управления. Claude Code запускается уже из неё.
+    $panelShim = Join-Path (Join-Path $script:ClaudeDir 'bin') 'claude-panel.cmd'
+    $panelOpened = $false
+    if (-not $NoLaunch -and -not $NonInteractive -and (Test-Path -LiteralPath $panelShim)) {
         Write-Host ''
-        Write-Step 'Запускаю Claude Code…'
-        # Через шим в новом окне: он сам подкладывает ключ из .env и открывает
-        # полноценную интерактивную сессию (в текущем окне запускать нельзя —
-        # установщик уже отработал).
-        $shim = Join-Path (Join-Path $script:ClaudeDir 'bin') "claude-$($catalog.Slug).cmd"
-        if (Test-Path -LiteralPath $shim) {
-            Start-Process -FilePath $shim | Out-Null
-            Write-Note 'Открылось новое окно с Claude Code.'
-        } else {
-            Import-KeyFile -Path $keyFile
-            & $claude --settings $settingsFile
+        Write-Step 'Открываю панель управления…'
+        try {
+            Start-Process -FilePath $panelShim -ArgumentList @('-Profile', $catalog.Slug) | Out-Null
+            $panelOpened = $true
+        } catch {
+            Write-Warn "Не удалось открыть панель: $($_.Exception.Message)"
         }
-    } else {
-        Write-Host ''
-        Write-Note 'Не запускаю Claude Code. Позже — командой claude-ai в новом окне PowerShell.'
     }
+
+    Show-FinalInstructions -Catalog $catalog -ModelId $modelId -SettingsPath $settingsFile -KeyPath $keyFile `
+                          -ProfilesUpdated $profiles -KeyStatus $keyStatus `
+                          -HasPanel:([bool]$panelBlock) -PanelOpened:$panelOpened
     return 0
 }
 

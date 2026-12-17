@@ -135,6 +135,7 @@
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const WANT_PROFILE = new URLSearchParams(location.search).get('profile') || '';
 let state = { profiles: [], providers: [] };
 let current = null;
 
@@ -345,7 +346,12 @@ $('btnShutdown').addEventListener('click', async () => {
   }
 });
 
-refresh().then(() => { if (state.profiles.length) loadProfile(state.profiles[0]); else newProfile(); });
+refresh().then(() => {
+  // Открываем тот профиль, который указали при запуске (например, только что
+  // установленный), иначе — первый в списке.
+  const pick = (WANT_PROFILE && state.profiles.includes(WANT_PROFILE)) ? WANT_PROFILE : (state.profiles[0] || null);
+  if (pick) loadProfile(pick); else newProfile();
+});
 </script>
 </body>
 </html>

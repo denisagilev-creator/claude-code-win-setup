@@ -272,17 +272,21 @@ function Test-ProfileKey {
 }
 
 function Start-ClaudeWithProfile {
-    <# Запускает Claude Code в новом окне PowerShell с выбранным профилем. #>
+    <# Запускает Claude Code в новом окне PowerShell с выбранным профилем.
+       Через .cmd-шим: он сам подкладывает ключ из .env и не зависит от
+       профиля PowerShell (при политике Restricted профиль не грузится). #>
     param([Parameter(Mandatory)][string]$Slug)
 
-    $shell = (Get-Command 'powershell' -ErrorAction SilentlyContinue).Source
-    if (-not $shell) {
-        $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source
-    }
-    if (-not $shell) {
-        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $shim = Join-Path (Join-Path $ClaudeDir 'bin') "claude-$Slug.cmd"
+    if (Test-Path -LiteralPath $shim) {
+        Start-Process -FilePath $shim | Out-Null
+        return $true
     }
 
+    # Шима нет (панель развёрнута вручную) — запускаем напрямую.
+    $shell = (Get-Command 'powershell' -ErrorAction SilentlyContinue).Source
+    if (-not $shell) { $shell = (Get-Command 'pwsh' -ErrorAction SilentlyContinue).Source }
+    if (-not $shell) { $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
     Start-Process -FilePath $shell -ArgumentList @('-NoExit', '-Command', "claude-$Slug") | Out-Null
     return $true
 }

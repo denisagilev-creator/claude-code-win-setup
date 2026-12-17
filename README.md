@@ -41,10 +41,12 @@ Then:
 1. **Answer three questions** — provider, model, API key.
    The key is typed hidden, so nothing shows on screen while you paste it.
    *The installer's prompts and messages are in Russian.*
-2. **Read the summary** — where the config and the key live, how to change them.
-3. **Press Enter** to start Claude Code right here, or Esc to leave it for later.
+2. **The control panel opens in your browser.** It is the main entry point:
+   profiles, model, key, a key check, and a button that launches Claude Code
+   with exactly the settings you picked.
 
-That is the whole flow — there is nothing else to type.
+Nothing else to type. Later, the panel is one command away — `claude-panel`
+(or the *Control panel* shortcut on the desktop).
 
 ### What the installer does on its own
 

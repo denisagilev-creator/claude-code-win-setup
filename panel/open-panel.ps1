@@ -17,7 +17,8 @@
 [CmdletBinding()]
 param(
     [int]$Port = 8765,
-    [int]$IdleMinutes = 45
+    [int]$IdleMinutes = 45,
+    [string]$Profile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,4 +76,7 @@ if (-not (Test-PanelAlive -Port $Port)) {
     }
 }
 
-Start-Process "http://127.0.0.1:$Port/?t=$token" | Out-Null
+$url = "http://127.0.0.1:$Port/?t=$token"
+if ($Profile) { $url += "&profile=$Profile" }
+
+Start-Process $url | Out-Null
