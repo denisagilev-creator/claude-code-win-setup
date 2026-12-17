@@ -668,7 +668,7 @@ function Install-ClaudeCodeViaNpm {
        там, где downloads.claude.ai закрыт (403). #>
     Write-Step 'Пробую npm…'
 
-    if (-not (Get-Command 'npm' -ErrorAction SilentlyContinue)) {
+    if (-not (Get-ToolCommand -Name 'npm')) {
         $winget = Get-Command 'winget' -ErrorAction SilentlyContinue
         if ($winget) {
             Write-Step 'Сначала ставлю Node.js…'
@@ -680,13 +680,13 @@ function Install-ClaudeCodeViaNpm {
         }
     }
 
-    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    $npm = Get-ToolCommand -Name 'npm'
     if (-not $npm) {
         Write-Warn 'npm недоступен, а Node.js не установился.'
         return $false
     }
 
-    $res = Invoke-Native -Exe $npm.Source -Arguments @('install', '-g', '@anthropic-ai/claude-code')
+    $res = Invoke-Native -Exe $npm -Arguments @('install', '-g', '@anthropic-ai/claude-code')
     if ($res.ExitCode -ne 0) {
         Write-Warn 'npm не справился:'
         ($res.Output | Select-Object -Last 8) | ForEach-Object { Write-Note "  $_" }
@@ -695,7 +695,7 @@ function Install-ClaudeCodeViaNpm {
 
     # npm 11 может пропустить postinstall (политика allowScripts) — а он нужен:
     # именно он копирует нативный бинарник вместо заглушки в bin\claude.exe.
-    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
     $npmRoot = ''
     if ($rootRes.ExitCode -eq 0 -and $rootRes.Output.Count -gt 0) {
         $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
@@ -703,9 +703,9 @@ function Install-ClaudeCodeViaNpm {
     if ($npmRoot) {
         $postInstall = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
         if (Test-Path -LiteralPath $postInstall) {
-            $node = Get-Command 'node' -ErrorAction SilentlyContinue
+            $node = Get-ToolCommand -Name 'node'
             if ($node) {
-                $piRes = Invoke-Native -Exe $node.Source -Arguments @($postInstall)
+                $piRes = Invoke-Native -Exe $node -Arguments @($postInstall)
                 if ($piRes.ExitCode -eq 0) {
                     Write-Ok 'postinstall выполнен: нативный бинарник подставлен'
                 } else {
@@ -1336,10 +1336,10 @@ function Test-NpmClaudeCodeBroken {
        Тогда в пакете остаётся 1-килобайтная заглушка вместо настоящего
        бинарника, и claude умеет только --print. Возвращает $true, если так. #>
 
-    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    $npm = Get-ToolCommand -Name 'npm'
     if (-not $npm) { return $false }
 
-    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
     if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
     $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
 
@@ -1357,24 +1357,24 @@ function Repair-NpmClaudeCode {
        нативный бинарник на место заглушки. Вызывается только после согласия
        пользователя. #>
 
-    $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+    $npm = Get-ToolCommand -Name 'npm'
     if (-not $npm) { return $false }
 
-    $rootRes = Invoke-Native -Exe $npm.Source -Arguments @('root', '-g')
+    $rootRes = Invoke-Native -Exe $npm -Arguments @('root', '-g')
     if ($rootRes.ExitCode -ne 0 -or -not $rootRes.Output) { return $false }
     $npmRoot = ($rootRes.Output | Select-Object -Last 1).ToString().Trim()
 
     $pkgScript = Join-Path $npmRoot '@anthropic-ai\claude-code\install.cjs'
     if (-not (Test-Path -LiteralPath $pkgScript)) { return $false }
 
-    $node = Get-Command 'node' -ErrorAction SilentlyContinue
+    $node = Get-ToolCommand -Name 'node'
     if (-not $node) {
         Write-Warn 'Node.js не найден — нативный бинарник Claude Code из npm не восстановить.'
         return $false
     }
 
     Write-Step 'Восстанавливаю нативный бинарник Claude Code…'
-    $res = Invoke-Native -Exe $node.Source -Arguments @($pkgScript)
+    $res = Invoke-Native -Exe $node -Arguments @($pkgScript)
     if ($res.ExitCode -ne 0) {
         Write-Warn 'Не удалось выполнить install.cjs:'
         ($res.Output | Select-Object -Last 5) | ForEach-Object { Write-Note "  $_" }
@@ -1595,6 +1595,22 @@ function Show-FinalInstructions {
 # Основной сценарий
 # ---------------------------------------------------------------------------
 
+function Get-ToolCommand {
+    <# Ищет ИСПОЛНЯЕМЫЙ файл инструмента, а не .ps1-шим.
+       npm в PowerShell — это npm.ps1, а при политике Restricted запуск .ps1
+       запрещён. Есть npm.cmd рядом — он работает всегда. #>
+    param([Parameter(Mandatory)][string]$Name)
+
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue |
+           Where-Object { $_.Source -notlike '*.ps1' } | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue |
+           Where-Object { $_.Source -and $_.Source -notlike '*.ps1' } | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
 function Test-UrlReachability {
     <# Достучались до хоста или нет. 403/401 — значит ДОСТУЧЕН (значит, ответ
        придёт, просто с отказом по правам). Ноль — сеть недоступна. #>
@@ -1648,8 +1664,7 @@ function Get-SystemDiagnostics {
 
     $tools = [ordered]@{}
     foreach ($t in 'winget', 'node', 'npm', 'curl', 'git', 'pwsh') {
-        $c = Get-Command $t -ErrorAction SilentlyContinue
-        $tools[$t] = [bool]$c
+        $tools[$t] = [bool](Get-ToolCommand -Name $t)
     }
     $d.Tools = [pscustomobject]$tools
 

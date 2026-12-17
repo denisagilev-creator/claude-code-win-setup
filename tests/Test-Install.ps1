@@ -458,6 +458,16 @@ Write-Host 'Диагностика окружения' -ForegroundColor Cyan
 Assert-True ([bool](Get-Command Get-SystemDiagnostics -ErrorAction SilentlyContinue)) 'есть сборщик диагностики'
 Assert-True ([bool](Get-Command Show-Diagnostics -ErrorAction SilentlyContinue)) 'есть вывод диагностики'
 Assert-True ([bool](Get-Command Test-UrlReachability -ErrorAction SilentlyContinue)) 'есть проверка доступности адресов'
+Assert-True ([bool](Get-Command Get-ToolCommand -ErrorAction SilentlyContinue)) 'есть поиск исполняемых файлов инструментов'
+
+# npm в PowerShell — это npm.ps1, а при политике Restricted его нельзя запустить.
+# Инструменты надо искать как .cmd/.exe.
+foreach ($tool in 'npm', 'node', 'winget') {
+    $found = Get-ToolCommand -Name $tool
+    if ($found) {
+        Assert-True ($found -notlike '*.ps1') "инструмент $tool берётся как .cmd/.exe, а не .ps1"
+    }
+}
 
 $diag = Get-SystemDiagnostics
 Assert-True ([bool]$diag.System.Name) 'диагностика знает версию Windows'
