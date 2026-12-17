@@ -52,6 +52,7 @@ You answer three questions; everything else is handled automatically:
 
 | | |
 |---|---|
+| **Reads the system first** | Windows version and bitness, PowerShell version, execution policy, admin rights, missing aliases, free disk space, where the profile really lives — and adapts: warns that the profile will not load under `Restricted`, offers to switch the policy, picks the right install path |
 | **Installs Claude Code** | native installer → winget → npm (with Node.js) — whichever works on your network |
 | **Repairs a broken npm install** | if npm skipped its postinstall, the placeholder is detected and the real binary is restored |
 | **Adds the folder to PATH** | so `claude-ai` works in any new terminal |
@@ -59,6 +60,33 @@ You answer three questions; everything else is handled automatically:
 | **Creates desktop shortcuts** | *Claude Code* and *Control panel* |
 | **Checks the key** | one real request to the provider, with a clear verdict |
 | **Starts Claude Code** | on Enter, in a new window with the right profile |
+
+### Diagnostics only
+
+To look at a machine without installing anything — handy before installing on
+someone else's PC:
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/denisagilev-creator/claude-code-win-setup/main/install.ps1).TrimStart([char]0xFEFF))) -Doctor
+```
+
+```
+  Диагностика окружения
+  ─────────────────────
+  Система       : Microsoft Windows 11 Pro 10.0.26300 (build 26300), 64-бит
+  PowerShell     : Desktop 5.1.26100.10248
+  Права          : обычный пользователь
+  Политика       : Restricted (профиль НЕ загрузится)
+  Claude Code    : npm 2.1.348 (⚠ бинарник — заглушка, будет восстановлен)
+  Инструменты    : нет: winget
+  Алиасы        : нет ie — используем полные имена командлетов
+  Документы     : обычная папка
+  Свободно      : 118.4 ГБ
+  Консоль       : utf-8 (кодовая страница 866)
+  Сеть:
+    https://claude.ai/install.ps1                     доступен (200)
+    https://downloads.claude.ai/.../bootstrap.ps1     НЕДОСТУПЕН
+```
 
 Other forms, if you prefer them:
 

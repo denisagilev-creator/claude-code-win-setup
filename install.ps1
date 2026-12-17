@@ -61,6 +61,7 @@ $Preset         = $null
 $ShortcutDirs   = @()
 $NonInteractive = $false
 $AskKeyOnly     = $false
+$Doctor         = $false
 $SkipClaudeInstall = $false
 $NoSmokeTest    = $false
 $NoLaunch       = $false
@@ -106,6 +107,7 @@ if ($__argv.ContainsKey('Use1MContext'))   { $Use1MContext   = ([string]$__argv[
 
 if ($__argv.ContainsKey('NonInteractive'))    { $NonInteractive    = $true }
 if ($__argv.ContainsKey('AskKeyOnly'))        { $AskKeyOnly        = $true }
+if ($__argv.ContainsKey('Doctor'))            { $Doctor            = $true }
 if ($__argv.ContainsKey('SkipClaudeInstall')) { $SkipClaudeInstall = $true }
 if ($__argv.ContainsKey('NoSmokeTest'))       { $NoSmokeTest       = $true }
 if ($__argv.ContainsKey('NoLaunch'))          { $NoLaunch          = $true }
@@ -1593,6 +1595,162 @@ function Show-FinalInstructions {
 # Основной сценарий
 # ---------------------------------------------------------------------------
 
+function Test-UrlReachability {
+    <# Достучались до хоста или нет. 403/401 — значит ДОСТУЧЕН (значит, ответ
+       придёт, просто с отказом по правам). Ноль — сеть недоступна. #>
+    param([Parameter(Mandatory)][string]$Url, [int]$TimeoutSec = 6)
+
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -Method Get -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return [pscustomobject]@{ Url = $Url; Reachable = $true; Status = [int]$resp.StatusCode }
+    } catch {
+        $status = Get-HttpStatus -Exception $_.Exception
+        return [pscustomobject]@{ Url = $Url; Reachable = ($status -gt 0); Status = $status }
+    }
+}
+
+function Get-SystemDiagnostics {
+    <# Снимок окружения перед установкой: что важно и что может помешать.
+       -IncludeNetwork добавляет проверку доступности адресов (медленно). #>
+    param([switch]$IncludeNetwork)
+
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+
+    $d = [ordered]@{}
+
+    $d.System = [pscustomobject]@{
+        Name    = $os.Caption
+        Version = [string]$os.Version
+        Build   = $os.BuildNumber
+        Arch    = $(if ([Environment]::Is64BitOperatingSystem) { '64-бит' } else { '32-бит' })
+        OsArch  = $env:PROCESSOR_ARCHITECTURE
+    }
+
+    $d.PowerShell = [pscustomobject]@{
+        Version = $PSVersionTable.PSVersion.ToString()
+        Edition = $PSVersionTable.PSEdition
+        Path    = (Get-Process -Id $PID -ErrorAction SilentlyContinue).Path
+    }
+
+    $scopes = @{}
+    foreach ($s in 'MachinePolicy', 'UserPolicy', 'Process', 'CurrentUser', 'LocalMachine') {
+        try { $scopes[$s] = [string](Get-ExecutionPolicy -Scope $s -ErrorAction SilentlyContinue) } catch { $scopes[$s] = '?' }
+    }
+    $effective = [string](Get-ExecutionPolicy)
+    $d.ExecutionPolicy = [pscustomobject]@{
+        Effective    = $effective
+        Scopes       = $scopes
+        ProfileLoads = ($effective -ne 'Restricted')
+    }
+
+    $d.IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+
+    $tools = [ordered]@{}
+    foreach ($t in 'winget', 'node', 'npm', 'curl', 'git', 'pwsh') {
+        $c = Get-Command $t -ErrorAction SilentlyContinue
+        $tools[$t] = [bool]$c
+    }
+    $d.Tools = [pscustomobject]$tools
+
+    $aliases = [ordered]@{}
+    foreach ($a in 'ie', 'iex', 'irm') {
+        $aliases[$a] = [bool](Get-Alias $a -ErrorAction SilentlyContinue)
+    }
+    $d.Aliases = [pscustomobject]$aliases
+
+    $cli = Get-ClaudeCommand
+    $version = ''
+    if ($cli) { try { $version = [string](& $cli --version 2>$null | Select-Object -First 1) } catch { } }
+    $d.ClaudeCode = [pscustomobject]@{
+        Found            = [bool]$cli
+        Path             = [string]$cli
+        Version          = $version
+        Method           = $(if (-not $cli) { 'не установлен' }
+                            elseif ($cli -like '*\npm\claude.cmd') { 'npm' }
+                            elseif ($cli -like '*WinGet*') { 'winget' }
+                            else { 'нативный установщик' })
+        NpmBinaryBroken  = $(if ($cli -and $cli -like '*\npm\claude.cmd') { Test-NpmClaudeCodeBroken } else { $false })
+    }
+
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    $free = 0
+    try { $free = [math]::Round(([System.IO.DriveInfo]::new($env:USERPROFILE)).AvailableFreeSpace / 1GB, 1) } catch { }
+
+    $d.Environment = [pscustomobject]@{
+        UserProfile          = $env:USERPROFILE
+        ClaudeDir           = $script:ClaudeDir
+        ProfilePath         = (Get-ShellProfilePath)
+        DocumentsRedirected = ($docs -notlike "$env:USERPROFILE*")
+        FreeSpaceGB         = $free
+        ConsoleOutputEncoding = [Console]::OutputEncoding.WebName
+        ConsoleCodePage     = [string]((chcp) -replace '.*?:\s*', '')
+        PathHasClaudeBin    = (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $script:ClaudeBin }).Count -gt 0
+    }
+
+    if ($IncludeNetwork) {
+        $urls = @(
+            'https://claude.ai/install.ps1',
+            'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1',
+            'https://registry.npmjs.org/',
+            'https://api.deepseek.com/anthropic',
+            'https://openrouter.ai/api'
+        )
+        $net = [ordered]@{}
+        foreach ($u in $urls) {
+            $r = Test-UrlReachability -Url $u
+            $net[$u] = $(if ($r.Reachable) { "доступен ($($r.Status))" } else { 'НЕДОСТУПЕН' })
+        }
+        $d.Network = [pscustomobject]$net
+    }
+
+    return [pscustomobject]$d
+}
+
+function Show-Diagnostics {
+    param([Parameter(Mandatory)]$Diag)
+
+    Write-Host ''
+    Write-Host '  Диагностика окружения' -ForegroundColor White
+    Write-Host '  ─────────────────────' -ForegroundColor DarkGray
+
+    Write-Host ("  Система       : {0} {1} (build {2}), {3}" -f $Diag.System.Name, $Diag.System.Version, $Diag.System.Build, $Diag.System.Arch) -ForegroundColor Gray
+    Write-Host ("  PowerShell     : {0} {1} ({2})" -f $Diag.PowerShell.Edition, $Diag.PowerShell.Version, $Diag.PowerShell.Path) -ForegroundColor Gray
+    Write-Host ("  Права          : {0}" -f $(if ($Diag.IsAdmin) { 'администратор' } else { 'обычный пользователь' })) -ForegroundColor Gray
+
+    $policyColor = 'Gray'
+    if ($Diag.ExecutionPolicy.Effective -eq 'Restricted') { $policyColor = 'Yellow' }
+    Write-Host ("  Политика       : {0} (профиль {1})" -f $Diag.ExecutionPolicy.Effective, $(if ($Diag.ExecutionPolicy.ProfileLoads) { 'загрузится' } else { 'НЕ загрузится' })) -ForegroundColor $policyColor
+
+    Write-Host ("  Claude Code    : {0} {1}" -f $Diag.ClaudeCode.Method, $Diag.ClaudeCode.Version) -ForegroundColor Gray
+    if ($Diag.ClaudeCode.NpmBinaryBroken) {
+        Write-Host '                  ⚠ бинарник npm — заглушка, будет восстановлен' -ForegroundColor Yellow
+    }
+
+    $missing = @($Diag.Tools.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $_.Name })
+    Write-Host ("  Инструменты    : {0}" -f $(if ($missing.Count) { "нет: $($missing -join ', ')" } else { 'все на месте' })) -ForegroundColor Gray
+
+    $noAliases = @($Diag.Aliases.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $_.Name })
+    if ($noAliases.Count) {
+        Write-Host ("  Алиасы        : нет {0} — используем полные имена командлетов" -f ($noAliases -join ', ')) -ForegroundColor Yellow
+    }
+
+    Write-Host ("  Документы     : {0}" -f $(if ($Diag.Environment.DocumentsRedirected) { 'перенаправлены (OneDrive и т.п.)' } else { 'обычная папка' })) -ForegroundColor Gray
+    Write-Host ("  Место          : {0}" -f $Diag.Environment.UserProfile) -ForegroundColor Gray
+    Write-Host ("  Свободно      : {0} ГБ" -f $Diag.Environment.FreeSpaceGB) -ForegroundColor Gray
+    Write-Host ("  Консоль       : {0} (кодовая страница {1})" -f $Diag.Environment.ConsoleOutputEncoding, $Diag.Environment.ConsoleCodePage.Trim()) -ForegroundColor Gray
+
+    if ($Diag.PSObject.Properties.Name -contains 'Network') {
+        Write-Host '  Сеть:' -ForegroundColor Gray
+        foreach ($p in $Diag.Network.PSObject.Properties) {
+            $c = 'Gray'
+            if ($p.Value -like '*НЕДОСТУПЕН*') { $c = 'Yellow' }
+            Write-Host ("    {0,-58} {1}" -f $p.Name, $p.Value) -ForegroundColor $c
+        }
+    }
+    Write-Host ''
+}
+
 function Invoke-Setup {
     Write-Host ''
     Write-Host '  Установщик Claude Code для Windows' -ForegroundColor White
@@ -1631,12 +1789,16 @@ function Invoke-Setup {
         New-Item -ItemType Directory -Path $script:ClaudeDir -Force | Out-Null
     }
 
-    # 1a. Политика выполнения скриптов. При Restricted профиль PowerShell не
-    #     выполняется — значит, функции claude-* в нём не появятся.
-    if (-not (Test-ProfileWillLoad)) {
+    # 1a. Диагностика окружения: короткая сводка и подстройка под нюансы.
+    $diag = Get-SystemDiagnostics
+    Write-Note ("Окружение: {0} {1} · PowerShell {2} · политика {3} · {4}" -f `
+                $diag.System.Name, $diag.System.Arch, $diag.PowerShell.Version, `
+                $diag.ExecutionPolicy.Effective, $diag.ClaudeCode.Method)
+
+    if (-not $diag.ExecutionPolicy.ProfileLoads) {
         Write-Warn 'Политика выполнения PowerShell запрещает скрипты для твоей учётной записи.'
         Write-Note 'Из-за этого профиль не загрузится и команды claude-* в нём не появятся.'
-        Write-Note 'Запускатели .cmd (claude-ai.cmd) работают в любом случае.'
+        Write-Note 'Запускатели .cmd (claude-ai.cmd) и ярлыки работают в любом случае.'
         if (-not $NonInteractive) {
             $answer = (Read-Line -Prompt '  Разрешить локальные скрипты (RemoteSigned) для твоей учётной записи? (y/N)').ToLower()
             if ($answer -like 'y*') {
@@ -1648,6 +1810,16 @@ function Invoke-Setup {
                 }
             }
         }
+    }
+
+    if ($diag.System.Arch -eq '32-бит') {
+        Write-Warn 'Система 32-битная: нативный бинарник Claude Code для неё может не собираться.'
+        Write-Note 'Если установка не удастся — попробуй вариант через npm.'
+    }
+
+    $noAlias = @($diag.Aliases.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $_.Name })
+    if ($noAlias.Count) {
+        Write-Note ("Алиасов PowerShell нет: {0} — использую полные имена командлетов." -f ($noAlias -join ', '))
     }
 
     # 2. Claude Code
@@ -1852,7 +2024,13 @@ function Invoke-Setup {
 if (-not $SkipMain) {
     $exitCode = 1
     try {
-        $exitCode = Invoke-Setup
+        if ($Doctor) {
+            # Только диагностика: ничего не ставим и ничего не меняем.
+            Show-Diagnostics -Diag (Get-SystemDiagnostics -IncludeNetwork)
+            $exitCode = 0
+        } else {
+            $exitCode = Invoke-Setup
+        }
     } catch {
         Write-Host ''
         Write-Fail "Установка прервана: $($_.Exception.Message)"

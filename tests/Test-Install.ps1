@@ -452,6 +452,41 @@ try {
 }
 
 # ---------------------------------------------------------------------------
+Write-Host 'Диагностика окружения' -ForegroundColor Cyan
+# ---------------------------------------------------------------------------
+
+Assert-True ([bool](Get-Command Get-SystemDiagnostics -ErrorAction SilentlyContinue)) 'есть сборщик диагностики'
+Assert-True ([bool](Get-Command Show-Diagnostics -ErrorAction SilentlyContinue)) 'есть вывод диагностики'
+Assert-True ([bool](Get-Command Test-UrlReachability -ErrorAction SilentlyContinue)) 'есть проверка доступности адресов'
+
+$diag = Get-SystemDiagnostics
+Assert-True ([bool]$diag.System.Name) 'диагностика знает версию Windows'
+Assert-True ([bool]$diag.System.Arch) 'диагностика знает разрядность'
+Assert-True ([bool]$diag.PowerShell.Version) 'диагностика знает версию PowerShell'
+Assert-True ([bool]$diag.ExecutionPolicy.Effective) 'диагностика знает политику выполнения'
+Assert-True ($diag.ExecutionPolicy.ProfileLoads -eq ($diag.ExecutionPolicy.Effective -ne 'Restricted')) 'профиль грузится тогда и только тогда, когда политика не Restricted'
+Assert-True ($null -ne $diag.ClaudeCode.Method) 'диагностика определяет способ установки Claude Code'
+Assert-True ($diag.Environment.FreeSpaceGB -gt 0) 'диагностика знает свободное место'
+
+# -Doctor ничего не должен ставить: только смотрит.
+$doctorDir = Join-Path ([System.IO.Path]::GetTempPath()) ('cc-doctor-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $doctorDir | Out-Null
+$savedProfile = $env:USERPROFILE
+$savedHome    = $env:HOME
+try {
+    $env:USERPROFILE = $doctorDir
+    $env:HOME        = $doctorDir
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $doctorOut = (& $ps51 -NoProfile -ExecutionPolicy Bypass -File $Script -Doctor 2>&1) -join "`n"
+    Assert-True ($doctorOut -match 'Диагностика окружения') '-Doctor печатает отчёт'
+    Assert-True ($doctorOut -match 'PowerShell') '-Doctor показывает версию PowerShell'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $doctorDir '.claude\settings.deepseek.json'))) '-Doctor ничего не устанавливает'
+} finally {
+    $env:USERPROFILE = $savedProfile
+    $env:HOME        = $savedHome
+}
+
+# ---------------------------------------------------------------------------
 Write-Host 'Документация' -ForegroundColor Cyan
 # ---------------------------------------------------------------------------
 
